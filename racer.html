@@ -1,0 +1,2632 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Road Racer</title>
+<style>
+  body { margin: 0; background: #2e3b2e; color: #eee; font-family: sans-serif; overflow: hidden; }
+  canvas { position: absolute; top: 0; left: 0; display: block; }
+  #gl { display: none; }
+  #hud { position: absolute; top: 10px; left: 10px; background: rgba(0,0,0,0.6); padding: 10px 14px;
+         border-radius: 6px; font-size: 14px; line-height: 1.6; min-width: 260px; z-index: 2; }
+  #hud select, #hud input, #hud button { font-size: 13px; margin-top: 4px; }
+  #hud details { margin-top: 6px; }
+  #hud summary { cursor: pointer; }
+  .keyrow { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
+  .keyrow button { min-width: 90px; }
+  #streetSign { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: #0f6b3a;
+                color: #fff; border: 3px solid #fff; border-radius: 6px; padding: 6px 22px; font-weight: bold;
+                font-size: 18px; box-shadow: 0 2px 8px rgba(0,0,0,0.5); z-index: 2; white-space: nowrap; }
+  [hidden] { display: none !important; }
+  #menu { position: fixed; inset: 0; z-index: 10; overflow: auto; box-sizing: border-box; padding: 24px 32px;
+          background: rgba(14, 18, 22, 0.97); color: #eee; font-family: sans-serif; }
+  .menu-head { display: flex; align-items: center; gap: 28px; }
+  .menu-head h1 { margin: 0; font-size: 26px; }
+  .tabs { display: flex; gap: 8px; }
+  .tab, .close { font-size: 14px; padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer;
+                 background: #26313b; color: #ddd; }
+  .tab.active { background: #4ab3ff; color: #06121c; font-weight: bold; }
+  .close { margin-left: auto; font-size: 20px; line-height: 1; }
+  .menu-bar, .multi-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+  .menu-bar input, .multi-panel input { padding: 8px 10px; font-size: 14px; width: 300px; border-radius: 6px; border: 1px solid #3a4652; background: #1a2129; color: #eee; }
+  .menu-bar button, .multi-panel button { padding: 8px 14px; font-size: 14px; border: none; border-radius: 6px; cursor: pointer; background: #26313b; color: #eee; }
+  .menu-status { min-height: 20px; margin-top: 14px; font-size: 14px; color: #bcd; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
+  .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
+  .card:hover { border-color: #4ab3ff; }
+  .card canvas { display: block; width: 100%; border-radius: 6px; }
+  .card-title { margin-top: 10px; font-weight: bold; font-size: 15px; }
+  .card-place { margin-top: 2px; font-size: 12px; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card .star { position: absolute; top: 16px; right: 16px; width: 34px; height: 34px; border: none; border-radius: 50%;
+                background: rgba(0,0,0,0.6); color: #ffd34d; font-size: 20px; cursor: pointer; }
+  #startLights { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 4;
+                 padding: 14px 24px; border-radius: 12px; background: #111; text-align: center;
+                 box-shadow: 0 4px 16px rgba(0,0,0,0.6); }
+  .lamp-row { display: flex; gap: 14px; justify-content: center; }
+  .lamp { width: 40px; height: 40px; border-radius: 50%; background: #2a2a2a; border: 3px solid #000; }
+  .lamp-red.on { background: #ff3b30; box-shadow: 0 0 18px #ff3b30; }
+  .lamp-amber.on { background: #ffb020; box-shadow: 0 0 18px #ffb020; }
+  .lamp-green.on { background: #34d058; box-shadow: 0 0 18px #34d058; }
+  #startLabel { min-height: 42px; margin-top: 10px; font: bold 34px sans-serif; color: #fff; }
+  #settingsPanel { display: none; position: absolute; top: 10px; right: 10px; background: rgba(0,0,0,0.8);
+                   padding: 10px 14px; border-radius: 6px; font-size: 14px; line-height: 1.6; min-width: 260px; z-index: 3; }
+  #settingsPanel.open { display: block; }
+  #hudBody.collapsed { display: none; }
+  #msg { position: absolute; bottom: 10px; left: 10px; background: rgba(0,0,0,0.6); padding: 6px 10px;
+         border-radius: 6px; font-size: 13px; z-index: 2; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/polygon-clipping@0.15.7/dist/polygon-clipping.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+<div id="hud">
+  <div id="hudHead"><b>Road Racer</b> <button id="hudToggle">Hide</button></div>
+  <div id="hudBody">
+  <div>Find tracks: <input type="text" id="place" placeholder="postal code or address" style="width:150px"> <button id="search">Search</button> <button id="random">Random</button></div>
+  <div>Area: <select id="area" disabled><option>No areas yet</option></select></div>
+  <div id="status" style="font-size:12px;opacity:0.9;max-width:560px"></div>
+  <input type="file" id="file" hidden accept=".json,application/json">
+  <div><select id="track" disabled><option>Search for a place first</option></select> <button id="fav" disabled>☆</button></div>
+  <div><label><input type="checkbox" id="favOnly"> Favourites only</label></div>
+  <div hidden>Camera: <select id="cam">
+    <option value="chase">Third person (3D)</option>
+    <option value="top">Top-down</option>
+  </select></div>
+  <div>Time: <span id="time">0.00</span> s &nbsp; <span id="delta"></span></div>
+  <div>Laps: <span id="lap">0</span> &nbsp; Last: <span id="last">-</span> &nbsp; Best: <span id="best">-</span></div>
+  <div hidden>Speed: <span id="speed">0</span> km/h <span id="gear"></span></div>
+  <div><button id="restart" disabled>Restart (R)</button> <button id="openMenu">Menu</button> <button id="openSettings">Settings</button></div>
+  </div>
+</div>
+<div id="settingsPanel">
+  <div><b>Settings</b></div>
+    <div><label><input type="checkbox" id="mapToggle"> Map background</label></div>
+    <div><label><input type="checkbox" id="sound"> Sound</label></div>
+    <div><label><input type="checkbox" id="reduceMotion"> Reduce motion</label></div>
+    <div><label><input type="checkbox" id="highContrast"> High-contrast road</label></div>
+    <div id="pad">Gamepad: none connected</div>
+    <div class="keyrow"><span>Accelerate</span><button data-action="up"></button></div>
+    <div class="keyrow"><span>Brake / reverse</span><button data-action="down"></button></div>
+    <div class="keyrow"><span>Steer left</span><button data-action="left"></button></div>
+    <div class="keyrow"><span>Steer right</span><button data-action="right"></button></div>
+    <div class="keyrow"><span>Restart</span><button data-action="restart"></button></div>
+    <div><button id="resetSettings">Reset settings</button></div>
+</div>
+<div id="menu" hidden>
+  <header class="menu-head">
+    <h1>Road Racer</h1>
+    <nav class="tabs">
+      <button id="tabSingle" class="tab active">Single player</button>
+      <button id="tabMulti" class="tab">Multiplayer</button>
+    </nav>
+    <button id="menuClose" class="close" title="Close menu">×</button>
+  </header>
+  <section class="menu-bar">
+    <input id="menuPlace" placeholder="Postal code or address, e.g. H9A 3B2, Canada">
+    <button id="menuSearch">Search</button>
+    <button id="menuRandom">Random spot</button>
+    <label><input type="checkbox" id="menuFavOnly"> Favourites only</label>
+  </section>
+  <section id="multiPanel" class="multi-panel" hidden>
+    <button id="mpHost">Host this track</button>
+    <button id="mpStart">Start race</button>
+    <span>or join with a code:</span>
+    <input id="mpCode" placeholder="Room code" maxlength="5">
+    <button id="mpJoin">Join</button>
+    <button id="mpLeave">Leave room</button>
+  </section>
+  <div id="menuStatus" class="menu-status"></div>
+  <div id="menuCards" class="cards"></div>
+</div>
+<div id="streetSign">Unnamed road</div>
+<div id="startLights" hidden>
+  <div class="lamp-row">
+    <span class="lamp lamp-red"></span>
+    <span class="lamp lamp-amber"></span>
+    <span class="lamp lamp-green"></span>
+  </div>
+  <div id="startLabel"></div>
+</div>
+<div id="msg">Load a favourites file to start.</div>
+<canvas id="gl"></canvas>
+<canvas id="c"></canvas>
+
+<script>
+// ---------- Canvases and 3D state (declared first so resize() can use them) ----------
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+const glCanvas = document.getElementById('gl');
+let renderer = null, scene = null, camera = null, carMesh = null, ghostMesh = null, trackGroup = null;
+let glFailed = false;
+function resize() {
+  cv.width = innerWidth; cv.height = innerHeight;
+  if (renderer) {
+    renderer.setSize(innerWidth, innerHeight);
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+  }
+}
+addEventListener('resize', resize);
+resize();
+
+// ---------- Tuning constants ----------
+const HALF_WIDTH = 9;          // metres: road is 18 m wide
+const SHOULDER = 6;            // metres of drivable grass beyond the road edge
+const WALL = HALF_WIDTH + SHOULDER;
+const SECTION_WINDOW = 120;    // metres of track either side of the car counted as "its" section
+const WHEELBASE = 2.6;         // metres, for steering
+const G_ROAD = 26;             // max sideways acceleration on the road (m/s²) before the car drifts wide
+const G_SHOULDER = 8;          // max sideways acceleration on the shoulder
+const PX_PER_M = 6;            // top-down zoom: screen pixels per metre
+const CHASE_DIST = 9;          // third person: camera metres behind the car
+const CHASE_HEIGHT = 3.5;      // third person: camera metres above the car
+const CHASE_FOCAL = 0.35;
+const GROUND_ZOOM = 18;        // map detail for the 3D ground
+const GROUND_RADIUS = 600;     // metres of ground streamed around the car
+const TILE_ZOOM = 19;          // map detail for the top-down view
+const MOSAIC_HALF = 1000;      // half-size of the top-down map picture, in tile pixels
+const MINIMAP_SIZE = 200;
+const MINIMAP_MARGIN = 14;
+const STICK_DEADZONE = 0.12;   // controller stick: ignore movement smaller than this
+const STICK_CURVE = 1.6;       // controller stick: >1 gives finer control near the centre
+const TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
+function tileUrl(z, x, y) { return TILE_URL.replace('{z}', z).replace('{y}', y).replace('{x}', x); }
+
+// Driving grip and steering lock.
+const DRIVE = { grip: 1.2, lock: 1.0 };
+
+// ---------- Settings, saved between sessions ----------
+const DEFAULTS = {
+  boost: 2.0, preset: 'assisted', cam: 'chase', map: true, sound: true,
+  reduceMotion: false, highContrast: false,
+  keys: { up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'], left: ['ArrowLeft', 'KeyA'],
+          right: ['ArrowRight', 'KeyD'], restart: ['KeyR'] },
+};
+function loadSettings() {
+  try {
+    const s = JSON.parse(localStorage.getItem('racer_settings') || '{}');
+    return { ...DEFAULTS, ...s, keys: { ...DEFAULTS.keys, ...(s.keys || {}) } };
+  } catch (e) {
+    return JSON.parse(JSON.stringify(DEFAULTS));
+  }
+}
+let settings = loadSettings();
+settings.boost = 2.0;   // top speed is always at its maximum
+settings.cam = 'chase'; // third person is the only view for now
+function saveSettings() { localStorage.setItem('racer_settings', JSON.stringify(settings)); }
+
+// ---------- Inputs ----------
+const keys = {};
+let waitingAction = null;          // set while the player is choosing a new key
+let prevRestart = false;
+addEventListener('keydown', e => {
+  initAudio();
+  if (waitingAction) {
+    settings.keys[waitingAction] = [e.code];
+    saveSettings();
+    waitingAction = null;
+    refreshKeyButtons();
+    e.preventDefault();
+    return;
+  }
+  keys[e.code] = true;
+  if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
+  if (keyDown('restart') && track && !e.repeat) reset();
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+function keyDown(action) { return settings.keys[action].some(c => keys[c]); }
+
+function getPad() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const p of pads) if (p && p.connected) return p;
+  return null;
+}
+addEventListener('gamepadconnected', () => { document.getElementById('pad').textContent = 'Gamepad: connected'; });
+addEventListener('gamepaddisconnected', () => { document.getElementById('pad').textContent = 'Gamepad: none connected'; });
+
+// Reads keyboard and controller together. The stick is shaped with a deadzone and a curve,
+// so small movements are precise and full lock is still available.
+function readInput() {
+  const pad = getPad();
+  let throttle = keyDown('up') ? 1 : 0;
+  let brake = keyDown('down') ? 1 : 0;
+  const keySteer = (keyDown('left') ? 1 : 0) - (keyDown('right') ? 1 : 0);
+  let stickSteer = 0, restartPad = false;
+  if (pad) {
+    const rt = pad.buttons[7] ? pad.buttons[7].value : 0;
+    const lt = pad.buttons[6] ? pad.buttons[6].value : 0;
+    throttle = Math.max(throttle, rt);
+    brake = Math.max(brake, lt);
+    const x = pad.axes[0] || 0;                       // left stick: negative = left
+    const mag = Math.abs(x);
+    if (mag > STICK_DEADZONE) {
+      const scaled = (mag - STICK_DEADZONE) / (1 - STICK_DEADZONE);
+      stickSteer = -Math.sign(x) * Math.pow(scaled, STICK_CURVE);
+    }
+    restartPad = !!(pad.buttons[9] && pad.buttons[9].pressed);
+  }
+  const steer = Math.abs(stickSteer) > Math.abs(keySteer) ? stickSteer : keySteer;
+  const restart = keyDown('restart') || restartPad;
+  const restartPressed = restart && !prevRestart;
+  prevRestart = restart;
+  return { throttle, brake, steer, restartPressed };
+}
+
+// ---------- Loading ----------
+
+document.getElementById('file').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const data = JSON.parse(reader.result);
+      const items = (Array.isArray(data) ? data : Object.values(data)).filter(i => i && i.latlng);
+      if (!items.length) throw new Error('no loops');
+      loadList(items);
+    } catch (err) {
+      alert('That is not a valid favourites file.');
+    }
+  };
+  reader.readAsText(f);
+};
+
+let loops = [];
+let track = null;    // the loaded track
+let car = null;      // the car's position, speed and state
+let running = false, clock = 0, lapStart = 0, laps = 0, lastLap = null, bestLap = null;
+let bestKey = null;  // localStorage key for this track's best time
+let paused = true;   // true while the menu is open
+
+// Third-person (3D) is used only when chosen, the 3D library loaded, and WebGL works.
+function use3D() {
+  return settings.cam === 'chase' && typeof THREE !== 'undefined' && !glFailed;
+}
+
+function loadList(items) {
+  items = items.slice().sort((a, b) => b.score - a.score);
+  loops = items;
+  const sel = document.getElementById('track');
+  sel.innerHTML = '';
+  items.forEach((l, i) => {
+    const o = document.createElement('option');
+    o.value = i;
+    o.textContent = l.name || `Loop: ${l.length_km} km, score ${l.score}`;
+    sel.appendChild(o);
+  });
+  sel.disabled = false;
+  sel.onchange = () => setTrack(loops[sel.value]);
+  setTrack(items[0]);
+  document.getElementById('restart').disabled = false;
+  document.getElementById('restart').onclick = reset;
+}
+
+// ---------- Geometry helpers ----------
+
+function mercator(lat, lon, z) {
+  const n = 256 * Math.pow(2, z);
+  const gx = (lon + 180) / 360 * n;
+  const s = Math.sin(lat * Math.PI / 180);
+  const gy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
+  return { gx, gy };
+}
+
+// Local metres around the loop's first point. Accurate to a few cm over a few km.
+function metresPerDegree(lat0) {
+  const p = lat0 * Math.PI / 180;
+  const ky = 111132.92 - 559.82 * Math.cos(2 * p) + 1.175 * Math.cos(4 * p);
+  const kx = 111412.84 * Math.cos(p) - 93.5 * Math.cos(3 * p) + 0.118 * Math.cos(5 * p);
+  return { kx, ky };
+}
+
+function arcLengths(pts) {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) {
+    cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  }
+  return cum;
+}
+
+// Resample a closed ring to points about `step` metres apart.
+function resampleRing(P, step) {
+  const C = P.concat([P[0]]);
+  const cum = arcLengths(C);
+  const L = cum[cum.length - 1];
+  const n = Math.max(3, Math.round(L / step));
+  const out = [];
+  let j = 0;
+  for (let k = 0; k < n; k++) {
+    const s = k * L / n;
+    while (j < C.length - 2 && cum[j + 1] < s) j++;
+    const seg = cum[j + 1] - cum[j];
+    const t = seg ? (s - cum[j]) / seg : 0;
+    out.push({ x: C[j].x + (C[j + 1].x - C[j].x) * t, y: C[j].y + (C[j + 1].y - C[j].y) * t });
+  }
+  return out;
+}
+
+// Average each point with its neighbours within `half` samples along the ring, so every
+// bend is gentler than the road is wide and the edges never fold over.
+function smoothArc(P, half) {
+  const n = P.length;
+  return P.map((_, i) => {
+    let sx = 0, sy = 0;
+    for (let k = -half; k <= half; k++) {
+      const q = P[(i + k + n * 10) % n];
+      sx += q.x; sy += q.y;
+    }
+    const c = 2 * half + 1;
+    return { x: sx / c, y: sy / c };
+  });
+}
+
+// Unit normal at each point of a closed ring, averaged from the neighbouring segments.
+function ringNormals(P) {
+  const N = P.length, segN = [];
+  for (let i = 0; i < N; i++) {
+    const j = (i + 1) % N;
+    const dx = P[j].x - P[i].x, dy = P[j].y - P[i].y, L = Math.hypot(dx, dy) || 1;
+    segN.push({ x: -dy / L, y: dx / L });
+  }
+  const out = [];
+  for (let i = 0; i < N; i++) {
+    const a = segN[(i - 1 + N) % N], b = segN[i];
+    let x = a.x + b.x, y = a.y + b.y;
+    const L = Math.hypot(x, y);
+    if (L < 1e-6) { x = b.x; y = b.y; } else { x /= L; y /= L; }
+    out.push({ x, y });
+  }
+  return out;
+}
+
+// Pick a start on a straight stretch, with straight road both ahead and behind, and
+// with no other part of the loop nearby (so the start is never on a junction).
+function chooseStart(pts) {
+  const N = pts.length - 1;
+  const cum = arcLengths(pts);
+  const L = cum[N];
+  const P = [], C = [];
+  for (let k = 0; k < 3 * N; k++) {
+    const idx = k % N;
+    P.push(pts[idx]);
+    C.push(Math.floor(k / N) * L + cum[idx]);
+  }
+  const straight = (a, b) => {
+    const arc = C[b] - C[a];
+    const chord = Math.hypot(P[b].x - P[a].x, P[b].y - P[a].y);
+    return arc > 0 ? 1 - chord / arc : 1;
+  };
+  const indexAt = (arcPos) => {
+    let j = 0;
+    while (j < C.length - 1 && C[j] < arcPos) j++;
+    return j;
+  };
+
+  let best = { score: Infinity, i: 0 };
+  for (let i = 0; i < N; i++) {
+    const base = N + i;
+    const ahead = indexAt(C[base] + 100);
+    const behind = indexAt(C[base] - 100);
+    const bend = straight(base, ahead) + straight(behind, base);
+
+    let clear = Infinity;
+    for (let k = 0; k < N; k++) {
+      let da = Math.abs(cum[k] - cum[i]);
+      da = Math.min(da, L - da);
+      if (da < 150) continue;
+      const d = Math.hypot(pts[k].x - pts[i].x, pts[k].y - pts[i].y);
+      if (d < clear) clear = d;
+    }
+    const clearPenalty = Math.max(0, 3 * WALL - clear) / 10;
+    const score = bend + clearPenalty;
+    if (score < best.score) best = { score, i };
+  }
+  return best.i;
+}
+
+// Binary search: first index whose value is >= target, in a sorted array.
+function firstAtLeast(arr, target) {
+  let lo = 0, hi = arr.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid] < target) lo = mid + 1; else hi = mid;
+  }
+  return lo;
+}
+
+// ---------- Loading a track ----------
+
+function setTrack(l) {
+  const lat0 = l.latlng[0][0], lon0 = l.latlng[0][1];
+  const { kx, ky } = metresPerDegree(lat0);
+  let pts = l.latlng.map(([la, lo]) => ({ x: (lo - lon0) * kx, y: (la - lat0) * ky }));
+  pts = pts.slice(0, -1);
+  pts = smoothArc(resampleRing(pts, 2), 10);   // evenly spaced, rounded corners
+  const closedRaw = pts.concat([pts[0]]);
+
+  const k = chooseStart(closedRaw);
+  pts = pts.slice(k).concat(pts.slice(0, k));
+  pts.push({ ...pts[0] });
+
+  const cum = arcLengths(pts);
+  let m = 1;
+  while (m < pts.length - 1 && cum[m] < 30) m++;
+  const startH = Math.atan2(pts[m].y - pts[0].y, pts[m].x - pts[0].x);
+
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const bounds = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+  const mpp = 156543.03392 * Math.cos(lat0 * Math.PI / 180) / Math.pow(2, TILE_ZOOM);
+  const P = pts.slice(0, -1);
+
+  track = { key: l.key, name: l.name || 'Loop', pts, P, Nrm: ringNormals(P), cum,
+            length: cum[cum.length - 1], startH, bounds, lat0, lon0, kx, ky, mpp,
+            meta: { score: l.score, length_km: l.length_km, corners: l.corners, straights: l.straights } };
+  track.streets = (l.streets || []).map(s => ({
+    name: s.name,
+    pts: s.pts.map(([la, lo]) => ({ x: (lo - lon0) * kx, y: (la - lat0) * ky })),
+  }));
+  bestKey = 'racer_best_' + l.key;
+  track.streetNames = labelTrackPoints(track.pts, track.streets);
+  track.record = l;
+  ghostKey = 'racer_ghost_' + l.key;
+  bestLap = parseFloat(localStorage.getItem(bestKey)) || null;
+  ghost = loadGhost();
+  reset();
+  clearGround();
+  rebuildTrackGroup();
+  document.getElementById('msg').textContent = `${track.name}: drive to start your lap.`;
+}
+
+function reset() {
+  if (!track) return;
+  const x = track.pts[0].x, y = track.pts[0].y;
+  car = { x, y, h: track.startH, vx: 0, vy: 0, steer: 0, v: 0, s: 0, prevS: 0, lapDist: 0,
+          gx: x, gy: y, onRoad: true, onShoulder: false };
+  running = false; clock = 0; lapStart = 0; laps = 0; lastLap = null;
+  lapRec = []; lastRec = -1;
+  sparks = [];
+  shake = 0;
+}
+
+// ---------- Track geometry ----------
+
+// Closest point on the track to (x, y). If sRef is given, only track sections within
+// SECTION_WINDOW metres of sRef (going round the loop either way) are considered.
+function nearestOn(x, y, sRef) {
+  const p = track.pts, cum = track.cum, L = track.length;
+  let best = { d: Infinity, s: 0, cx: 0, cy: 0 };
+  for (let i = 0; i < p.length - 1; i++) {
+    const segLen = cum[i + 1] - cum[i];
+    if (sRef !== null) {
+      let dc = Math.abs(cum[i] + segLen / 2 - sRef);
+      dc = Math.min(dc, L - dc);
+      if (dc > SECTION_WINDOW) continue;
+    }
+    const ax = p[i].x, ay = p[i].y, dx = p[i + 1].x - ax, dy = p[i + 1].y - ay;
+    const L2 = dx * dx + dy * dy;
+    let t = L2 ? ((x - ax) * dx + (y - ay) * dy) / L2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const cx = ax + t * dx, cy = ay + t * dy;
+    const d = Math.hypot(x - cx, y - cy);
+    if (d < best.d) best = { d, s: cum[i] + t * segLen, cx, cy };
+  }
+  if (best.d === Infinity && sRef !== null) return nearestOn(x, y, null);
+  return best;
+}
+
+// ---------- Driving model ----------
+// Racing-game arcade physics:
+//  - Steering lock shrinks with speed, so the wheel can't snap at high speed.
+//  - Sideways grip is limited: too fast into a corner and the car pushes wide, then grip pulls it back.
+//  - Walls bounce the car back, keep its momentum along the wall, and turn it to follow.
+//  - Scraping along a wall costs speed, so a wall is never a free ride.
+
+function steerLock(u) {
+  return 0.7 * (1 - 0.25 * Math.min(1, Math.abs(u) / 45));
+}
+
+// Per-frame events for feedback (shake, sparks, sound).
+let frameImpact = 0;     // 0..1, how hard the car hit a wall this frame
+let wallScrape = false;  // touching a wall this frame
+let frameImpactX = 0, frameImpactY = 0;   // where on the track the car hit the wall
+let wallCooldown = 0;                     // stops one impact repeating on every frame
+
+function update(dt) {
+  const inp = readInput();
+  const here = nearestOn(car.x, car.y, car.s);
+  const onRoad = here.d <= HALF_WIDTH;
+  const onShoulder = !onRoad && here.d <= WALL;
+  const P = DRIVE;
+  const boost = settings.boost;
+
+  const maxFwd = (onRoad ? 60 : 30) * boost;   // top speed scales with the slider
+  const maxRev = onRoad ? 10 : 6;
+  const grip = (onRoad ? 12 : 4) * P.grip;     // how quickly sideways slide is recovered
+  const gMax = (onRoad ? G_ROAD : G_SHOULDER) * P.grip;
+
+  // Speed along and across the car, from the current heading and velocity.
+  let fx = Math.cos(car.h), fy = Math.sin(car.h);
+  let u = car.vx * fx + car.vy * fy;
+  let w = -car.vx * fy + car.vy * fx;
+
+  // Engine: strong at low speed, fading to nothing at top speed. Brakes. Friction.
+  let a = 0;
+  a += 18 * inp.throttle * (onRoad ? 1 : 0.7) * Math.max(0, 1 - Math.max(0, u) / maxFwd);
+  if (inp.brake > 0.05) a += (u > 1 ? -25 : -8) * inp.brake;
+  a -= (onRoad ? 3.0 : 6.0) * Math.tanh(u / 0.5);   // rolling resistance: slows you with no input
+  a -= 0.003 * u * Math.abs(u);                      // air drag
+  u += a * dt;
+  if (u > maxFwd) u = Math.max(maxFwd, u - 30 * dt);
+  if (u < -maxRev) u = Math.min(-maxRev, u + 8 * dt);
+
+  // Steering: smoothed, with lock that depends on speed and the chosen preset.
+  car.steer += (inp.steer * steerLock(u) * P.lock - car.steer) * Math.min(1, 5 * dt);
+
+  // Turning rate from the steering, limited by grip. Past the grip limit the car turns less
+  // than the wheels ask for, so it pushes wide instead of snapping round.
+  let yaw = u * Math.tan(car.steer) / WHEELBASE;
+  const latAcc = Math.abs(u * yaw);
+  if (latAcc > gMax) yaw *= gMax / latAcc;
+
+  // Velocity in the world, then turn the car. The velocity keeps its direction,
+  // so the car slides by the amount it has turned; grip then pulls it back into line.
+  let vx = u * fx - w * fy;
+  let vy = u * fy + w * fx;
+  car.h += yaw * dt;
+  const nx = Math.cos(car.h), ny = Math.sin(car.h);
+  const u2 = vx * nx + vy * ny;
+  let w2 = -vx * ny + vy * nx;
+  w2 *= Math.exp(-grip * dt);
+  car.vx = u2 * nx - w2 * ny;
+  car.vy = u2 * ny + w2 * nx;
+  car.v = u2;                                   // signed forward speed (for the display)
+
+  car.x += car.vx * dt;
+  car.y += car.vy * dt;
+
+  // Walls: push the car back onto the shoulder, bounce it off, keep its momentum along the wall.
+  frameImpact = 0;
+  wallScrape = false;
+  let n = nearestOn(car.x, car.y, car.s);
+  if (n.d > WALL) {
+    const ux = (car.x - n.cx) / n.d, uy = (car.y - n.cy) / n.d;
+    car.x = n.cx + ux * WALL;
+    car.y = n.cy + uy * WALL;
+    const vn = car.vx * ux + car.vy * uy;      // speed into the wall (positive = into it)
+    if (vn > 0) {
+      frameImpact = vn > 3 ? Math.min(1, vn / 25) : 0;
+      frameImpactX = car.x; frameImpactY = car.y;
+      const e = 0.25;
+      car.vx -= (1 + e) * vn * ux;
+      car.vy -= (1 + e) * vn * uy;
+      const target = Math.atan2(car.vy, car.vx);
+      const diff = Math.atan2(Math.sin(target - car.h), Math.cos(target - car.h));
+      car.h += diff * 0.5;
+    }
+    // Scraping along a wall costs speed, so holding throttle against it does not carry you forever.
+    const scrape = Math.exp(-6 * dt);
+    car.vx *= scrape;
+    car.vy *= scrape;
+    wallScrape = true;
+    car.v = car.vx * nx + car.vy * ny;
+    n = nearestOn(car.x, car.y, car.s);
+  }
+  wallCooldown = Math.max(0, wallCooldown - dt);
+  if (frameImpact > 0.05 && wallCooldown <= 0) {
+    triggerImpact(frameImpact, frameImpactX, frameImpactY);
+    wallCooldown = 0.2;
+  }
+
+  // Safeguard: if the car is somehow far from its section, return it to the last good place.
+  if (n.d > WALL * 2) {
+    car.x = car.gx; car.y = car.gy; car.vx = 0; car.vy = 0; car.v = 0;
+    n = nearestOn(car.x, car.y, car.s);
+  }
+  car.s = n.s;
+  if (onRoad) { car.gx = car.x; car.gy = car.y; }
+  car.street = streetAtArc(car.s);
+
+  // Lap progress: distance travelled along the track, counted in both directions.
+  const L = track.length;
+  let ds = car.s - car.prevS;
+  if (ds > L / 2) ds -= L;
+  if (ds < -L / 2) ds += L;
+  car.lapDist += ds;
+  car.prevS = car.s;
+
+  const speed = Math.hypot(car.vx, car.vy);
+  if (!running && speed > 1) { running = true; lapStart = clock; }
+  if (running) clock += dt;
+
+  // Record the lap for the ghost, about 10 times a second.
+  if (running && clock - lapStart - lastRec >= 0.1) {
+    lastRec = clock - lapStart;
+    lapRec.push({ t: +lastRec.toFixed(2), d: +(car.lapDist - laps * L).toFixed(1),
+                  x: +car.x.toFixed(1), y: +car.y.toFixed(1), h: +car.h.toFixed(3) });
+  }
+
+  if (running && car.lapDist >= (laps + 1) * L) {
+    const lt = clock - lapStart;
+    laps++;
+    lastLap = lt;
+    lapStart = clock;
+    const rec = lapRec;
+    lapRec = [];
+    lastRec = -1;
+    if (bestLap === null || lt < bestLap) {
+      bestLap = lt;
+      localStorage.setItem(bestKey, String(lt));
+      ghost = rec;
+      localStorage.setItem(ghostKey, JSON.stringify(rec));
+    }
+  }
+
+  car.onRoad = onRoad;
+  car.onShoulder = onShoulder;
+  car.throttle = inp.throttle;
+  car.brake = inp.brake;
+}
+
+// ---------- Ghost lap and delta ----------
+let ghostKey = null, ghost = null;   // ghost = array of samples from the best lap
+let lapRec = [], lastRec = -1;
+
+function loadGhost() {
+  try {
+    const g = JSON.parse(localStorage.getItem(ghostKey) || 'null');
+    return Array.isArray(g) && g.length > 1 ? g : null;
+  } catch (e) { return null; }
+}
+
+// Ghost position and heading at the current lap time.
+function ghostNow() {
+  if (!ghost || !running) return null;
+  const t = clock - lapStart;
+  const i = firstAtLeast(ghost.map(s => s.t), t);
+  if (i >= ghost.length) return null;
+  if (i === 0) return ghost[0];
+  // Blend between the two recorded samples either side of this moment.
+  const a = ghost[i - 1], b = ghost[i];
+  const f = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0;
+  let dh = b.h - a.h;
+  dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+  return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, h: a.h + dh * f };
+}
+
+// Time gap to the ghost at the same distance along the lap. Negative means ahead.
+function lapDelta() {
+  if (!ghost || !running) return null;
+  const dLap = car.lapDist - laps * track.length;
+  const i = firstAtLeast(ghost.map(s => s.d), dLap);
+  if (i >= ghost.length) return null;
+  return (clock - lapStart) - ghost[i].t;
+}
+
+// ---------- Feedback: shake, sparks, sound ----------
+let shake = 0;          // screen shake strength, decays each frame
+let sparks = [];        // {x, y, vx, vy, life} in screen pixels
+const SHAKE_MAX = 10;
+
+// Screen position of a point on the track, so the sparks appear where the car hit the wall.
+function trackPointToScreen(x, y) {
+  const W = cv.width, H = cv.height;
+  if (use3D() && camera) {
+    const v = new THREE.Vector3(x, 0.5, -y).project(camera);
+    return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H];
+  }
+  return toScreen(x, y, W / 2, H / 2, PX_PER_M);
+}
+
+function triggerImpact(strength, x, y) {
+  if (!settings.reduceMotion) shake = Math.max(shake, strength * SHAKE_MAX);
+  const n = Math.round(6 + strength * 18);
+  const [sx, sy] = trackPointToScreen(x, y);
+  // Sparks spray away from the car's centre, out of the side that hit the wall.
+  const [cx, cy] = carScreenPos();
+  let dx = sx - cx, dy = sy - cy;
+  const len = Math.hypot(dx, dy) || 1;
+  dx /= len; dy /= len;
+  for (let i = 0; i < n; i++) {
+    const sp = 60 + Math.random() * 180 * strength;
+    const spread = (Math.random() - 0.5) * 1.2;
+    const ang = Math.atan2(dy, dx) + spread;
+    sparks.push({ x: sx, y: sy, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 40, life: 0.4 + Math.random() * 0.3 });
+  }
+  playBump(strength);
+}
+
+function carScreenPos() {
+  const W = cv.width, H = cv.height;
+  if (use3D()) {
+    const horizon = H * CHASE_FOCAL;
+    return [W / 2, horizon + H * CHASE_FOCAL * CHASE_HEIGHT / CHASE_DIST];
+  }
+  return [W / 2, H / 2];
+}
+
+// ---------- Audio (generated in the browser, no sound files) ----------
+let audioCtx = null, masterGain = null, engineOsc = null, engineGain = null;
+let tyreGain = null, scrapeGain = null, noiseBuf = null;
+
+function initAudio() {
+  if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  } catch (e) { return; }
+  masterGain = audioCtx.createGain();
+  masterGain.gain.value = settings.sound ? 0.5 : 0;
+  masterGain.connect(audioCtx.destination);
+
+  engineOsc = audioCtx.createOscillator();
+  engineOsc.type = 'triangle';
+  engineOsc.frequency.value = 60;
+  engineGain = audioCtx.createGain();
+  engineGain.gain.value = 0;
+  const engineLP = audioCtx.createBiquadFilter();
+  engineLP.type = 'lowpass';
+  engineLP.frequency.value = 500;
+  engineOsc.connect(engineGain).connect(engineLP).connect(masterGain);
+  engineOsc.start();
+
+  noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate * 2, audioCtx.sampleRate);
+  const data = noiseBuf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+
+  // Tyre squeal: filtered noise, loud when sliding
+  const tyreSrc = audioCtx.createBufferSource();
+  tyreSrc.buffer = noiseBuf; tyreSrc.loop = true;
+  const tyreBP = audioCtx.createBiquadFilter();
+  tyreBP.type = 'bandpass'; tyreBP.frequency.value = 1400; tyreBP.Q.value = 4;
+  tyreGain = audioCtx.createGain(); tyreGain.gain.value = 0;
+  tyreSrc.connect(tyreBP).connect(tyreGain).connect(masterGain);
+  tyreSrc.start();
+
+  // Scrape: low filtered noise against the wall
+  const scrSrc = audioCtx.createBufferSource();
+  scrSrc.buffer = noiseBuf; scrSrc.loop = true;
+  const scrLP = audioCtx.createBiquadFilter();
+  scrLP.type = 'lowpass'; scrLP.frequency.value = 700;
+  scrapeGain = audioCtx.createGain(); scrapeGain.gain.value = 0;
+  scrSrc.connect(scrLP).connect(scrapeGain).connect(masterGain);
+  scrSrc.start();
+}
+
+function playBump(strength) {
+  if (!audioCtx || !settings.sound) return;
+  const src = audioCtx.createBufferSource();
+  src.buffer = noiseBuf;
+  const lp = audioCtx.createBiquadFilter();
+  lp.type = 'lowpass'; lp.frequency.value = 400;
+  const g = audioCtx.createGain();
+  const now = audioCtx.currentTime;
+  g.gain.setValueAtTime(0.9 * strength, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+  src.connect(lp).connect(g).connect(masterGain);
+  src.start(now);
+  src.stop(now + 0.4);
+}
+
+function updateAudio() {
+  if (!audioCtx) return;
+  const on = settings.sound ? 1 : 0;
+  masterGain.gain.value = 0.5 * on;
+  const speedKmh = Math.hypot(car.vx, car.vy) * 3.6;
+  const throttle = car.throttle || 0;
+  engineOsc.frequency.value = 55 + speedKmh * 1.1;
+  engineGain.gain.value = on * (0.015 + 0.03 * throttle);
+  // Tyres squeal when the car is sliding sideways
+  const slide = Math.abs(car.vx * -Math.sin(car.h) + car.vy * Math.cos(car.h));
+  tyreGain.gain.value = on * Math.min(0.25, Math.max(0, (slide - 3) * 0.04));
+  // Scraping the wall
+  const scrapeLevel = wallScrape ? Math.min(0.4, speedKmh / 200) : 0;
+  scrapeGain.gain.value = on * scrapeLevel;
+}
+
+// ---------- Top-down map (2D) ----------
+
+const tileCache = {};
+let tilesOK = 0, tilesFailed = 0;
+function getTile(z, x, y) {
+  const k = `${z}/${x}/${y}`;
+  const entry = tileCache[k];
+  if (entry && !entry.failed) return entry.img;
+  if (entry && performance.now() < entry.retryAt) return null;
+  const img = new Image();
+  const e = { img, failed: false, retryAt: 0 };
+  img.onload = () => { tilesOK++; };
+  img.onerror = () => {
+    tilesFailed++;
+    e.failed = true;
+    e.retryAt = performance.now() + 3000;
+  };
+  img.src = tileUrl(z, x, y);
+  tileCache[k] = e;
+  return img;
+}
+
+const mosaic = document.createElement('canvas');
+mosaic.width = mosaic.height = MOSAIC_HALF * 2;
+const mctx = mosaic.getContext('2d');
+let mosaicX0 = null, mosaicY0 = null, mosaicTiles = -1, mosaicBuilt = 0;
+
+function ensureMosaic() {
+  const lat = track.lat0 + car.y / track.ky;
+  const lon = track.lon0 + car.x / track.kx;
+  const g = mercator(lat, lon, TILE_ZOOM);
+  const now = performance.now();
+  const far = mosaicX0 === null ||
+    Math.abs(g.gx - (mosaicX0 + MOSAIC_HALF)) > MOSAIC_HALF / 2 ||
+    Math.abs(g.gy - (mosaicY0 + MOSAIC_HALF)) > MOSAIC_HALF / 2;
+  const newTiles = tilesOK !== mosaicTiles;
+  const stale = now - mosaicBuilt > 3000;
+  if ((far || newTiles || stale) && now - mosaicBuilt > 400) {
+    mosaicX0 = Math.floor(g.gx) - MOSAIC_HALF;
+    mosaicY0 = Math.floor(g.gy) - MOSAIC_HALF;
+    mctx.fillStyle = '#f1eecf';
+    mctx.fillRect(0, 0, mosaic.width, mosaic.height);
+    const max = Math.pow(2, TILE_ZOOM) - 1;
+    const tx0 = Math.floor(mosaicX0 / 256), tx1 = Math.floor((mosaicX0 + mosaic.width) / 256);
+    const ty0 = Math.max(0, Math.floor(mosaicY0 / 256));
+    const ty1 = Math.min(max, Math.floor((mosaicY0 + mosaic.height) / 256));
+    for (let tx = tx0; tx <= tx1; tx++) {
+      for (let ty = ty0; ty <= ty1; ty++) {
+        const img = getTile(TILE_ZOOM, tx, ty);
+        if (img && img.complete && img.naturalWidth) {
+          mctx.drawImage(img, tx * 256 - mosaicX0, ty * 256 - mosaicY0, 256, 256);
+        }
+      }
+    }
+    mosaicTiles = tilesOK;
+    mosaicBuilt = now;
+  }
+}
+
+function drawMapTo(c, cx, cy, px) {
+  ensureMosaic();
+  const lat = track.lat0 + car.y / track.ky;
+  const lon = track.lon0 + car.x / track.kx;
+  const g = mercator(lat, lon, TILE_ZOOM);
+  const K = px * track.mpp;
+  const a = K * Math.sin(car.h), b = -K * Math.cos(car.h);
+  const cc = K * Math.cos(car.h), d = K * Math.sin(car.h);
+  const dx = mosaicX0 - g.gx, dy = mosaicY0 - g.gy;
+  c.imageSmoothingEnabled = true;
+  c.imageSmoothingQuality = 'high';
+  c.setTransform(a, b, cc, d, cx + a * dx + cc * dy, cy + b * dx + d * dy);
+  c.drawImage(mosaic, 0, 0);
+  c.setTransform(1, 0, 0, 1, 0, 0);
+}
+
+// Road colours, with a high-contrast option that does not rely on red/green.
+function palette() {
+  return settings.highContrast
+    ? { shoulder2d: 'rgba(232,163,61,0.9)', road2d: 'rgba(42,42,42,0.98)', shoulder3: 0xe8a33d, road3: 0x2a2a2a }
+    : { shoulder2d: 'rgba(120,150,90,0.85)', road2d: 'rgba(96,98,106,0.95)', shoulder3: 0x78965a, road3: 0x5d5f66 };
+}
+
+function toScreen(x, y, cx, cy, px) {
+  const rx = x - car.x, ry = y - car.y;
+  const s = Math.sin(car.h), co = Math.cos(car.h);
+  return [cx + px * (rx * s - ry * co), cy - px * (rx * co + ry * s)];
+}
+
+function renderTopDown(W, H, shakeX, shakeY) {
+  const cx = W / 2 + shakeX, cy = H / 2 + shakeY, px = PX_PER_M;
+  const pal = palette();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = settings.map ? '#f1eecf' : '#2e3b2e';
+  ctx.fillRect(0, 0, W, H);
+  if (settings.map) drawMapTo(ctx, cx, cy, px);
+
+  const path = () => {
+    ctx.beginPath();
+    track.pts.forEach((p, i) => {
+      const [sx, sy] = toScreen(p.x, p.y, cx, cy, px);
+      i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
+    });
+  };
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  ctx.strokeStyle = pal.shoulder2d;
+  ctx.lineWidth = 2 * WALL * px;
+  path(); ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+  ctx.lineWidth = 2 * HALF_WIDTH * px + Math.max(1.5, px * 0.3);
+  path(); ctx.stroke();
+  ctx.strokeStyle = pal.road2d;
+  ctx.lineWidth = 2 * HALF_WIDTH * px;
+  path(); ctx.stroke();
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = Math.max(2, px * 0.4);
+  ctx.setLineDash([px * 1.2, px * 1.2]);
+  path(); ctx.stroke();
+  ctx.setLineDash([]);
+
+  const nx = -Math.sin(track.startH) * HALF_WIDTH, ny = Math.cos(track.startH) * HALF_WIDTH;
+  const p0 = track.pts[0];
+  const [sx1, sy1] = toScreen(p0.x + nx, p0.y + ny, cx, cy, px);
+  const [sx2, sy2] = toScreen(p0.x - nx, p0.y - ny, cx, cy, px);
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = Math.max(3, px * 0.8);
+  ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
+
+  // Ghost car: the best lap, shown translucent
+  const gh = ghostNow();
+  if (gh) {
+    const [gx, gy] = toScreen(gh.x, gh.y, cx, cy, px);
+    ctx.save();
+    ctx.translate(gx, gy);
+    ctx.rotate(car.h - gh.h);
+    ctx.globalAlpha = 0.4;
+    drawCarSprite('#4ab3ff');
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  drawCarSprite('#e33');
+  ctx.restore();
+}
+
+function drawCarSprite(colour) {
+  ctx.fillStyle = colour;
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, -13);
+  ctx.lineTo(-9, 9);
+  ctx.lineTo(9, 9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+// ---------- Minimap (2D, bottom-right) ----------
+
+function drawMinimap(W, H) {
+  const S = MINIMAP_SIZE;
+  const x0 = W - S - MINIMAP_MARGIN, y0 = H - S - MINIMAP_MARGIN;
+  const b = track.bounds;
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  const scale = (S - 24) / Math.max(b.maxX - b.minX, b.maxY - b.minY, 1);
+  const mapX = x => x0 + S / 2 + (x - cx) * scale;
+  const mapY = y => y0 + S / 2 - (y - cy) * scale;
+
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(x0, y0, S, S);
+
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  track.pts.forEach((p, i) => i ? ctx.lineTo(mapX(p.x), mapY(p.y)) : ctx.moveTo(mapX(p.x), mapY(p.y)));
+  ctx.stroke();
+
+  ctx.fillStyle = '#4caf50';
+  ctx.beginPath();
+  ctx.arc(mapX(track.pts[0].x), mapY(track.pts[0].y), 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.save();
+  ctx.translate(mapX(car.x), mapY(car.y));
+  ctx.rotate(-car.h);
+  ctx.fillStyle = '#e33';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(8, 0);
+  ctx.lineTo(-5, 5);
+  ctx.lineTo(-5, -5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+// ---------- Speedometer, speed lines, sparks, track preview (2D overlay) ----------
+
+function drawSpeedometer(W, H) {
+  const speedKmh = Math.hypot(car.vx, car.vy) * 3.6;
+  const maxKmh = (60 * settings.boost) * 3.6;          // top speed on the road
+  const frac = Math.min(1, speedKmh / maxKmh);
+  const cx = 95, cy = H - 115, r = 62;
+  // Dark backing disc, so the gauge stays readable over any map colour
+  ctx.fillStyle = 'rgba(0,0,0,0.75)';
+  ctx.beginPath(); ctx.arc(cx, cy, r + 22, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(cx, cy, r + 22, 0, Math.PI * 2); ctx.stroke();
+  const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25;
+  ctx.lineCap = 'round';
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+  ctx.beginPath(); ctx.arc(cx, cy, r, a0, a1); ctx.stroke();
+  ctx.strokeStyle = frac > 0.85 ? '#e33' : '#4caf50';
+  ctx.beginPath(); ctx.arc(cx, cy, r, a0, a0 + (a1 - a0) * frac); ctx.stroke();
+  const ang = a0 + (a1 - a0) * frac;
+  ctx.strokeStyle = '#fff';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(cx + Math.cos(ang) * (r - 8), cy + Math.sin(ang) * (r - 8));
+  ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 20px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(Math.round(speedKmh), cx, cy + 22);
+  if (car.v < -0.5) { ctx.fillStyle = '#ffcc66'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('REV', cx, cy - 16); }
+  ctx.font = '11px sans-serif';
+  ctx.fillText('km/h', cx, cy + 36);
+  ctx.textAlign = 'left';
+}
+
+function drawSpeedLines(W, H) {
+  if (settings.reduceMotion || !track) return;
+  const speed = Math.hypot(car.vx, car.vy);
+  const maxFwd = 60 * settings.boost;
+  const amount = Math.max(0, (speed / maxFwd - 0.6) / 0.4);
+  if (amount <= 0) return;
+  ctx.strokeStyle = `rgba(255,255,255,${0.25 * amount})`;
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 18; i++) {
+    const side = Math.random() < 0.5 ? 'l' : 'r';
+    const x = side === 'l' ? Math.random() * W * 0.2 : W * 0.8 + Math.random() * W * 0.2;
+    const y = Math.random() * H;
+    const len = 30 + 80 * amount;
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (side === 'l' ? -len : len) * 0.3, y + len); ctx.stroke();
+  }
+}
+
+function drawSparks(dt) {
+  sparks = sparks.filter(p => p.life > 0);
+  for (const p of sparks) {
+    p.life -= dt;
+    p.vy += 300 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    ctx.fillStyle = `rgba(255,${180 + Math.floor(Math.random() * 60)},80,${Math.max(0, p.life * 2)})`;
+    ctx.fillRect(p.x, p.y, 3, 3);
+  }
+}
+
+function drawPreview(W, H) {
+  if (running || !track.meta) return;
+  const m = track.meta;
+  const lines = [
+    track.name,
+    `Length ${m.length_km} km · Score ${m.score} · ${m.corners} corners · ${m.straights} straights`,
+    'Drive to start your lap. Press any drive key or R to begin.',
+  ];
+  ctx.font = '14px sans-serif';
+  const w = Math.max(...lines.map(l => ctx.measureText(l).width)) + 30;
+  const x = W / 2 - w / 2, y = 60;
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.fillRect(x, y, w, 70);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(lines[0], x + 15, y + 22);
+  ctx.font = '12px sans-serif';
+  ctx.fillText(lines[1], x + 15, y + 42);
+  ctx.fillText(lines[2], x + 15, y + 60);
+}
+
+// ---------- Third person (3D, Three.js) ----------
+// Three.js coordinates: x = east, y = up, z = -north (metres).
+const groundTiles = {}, groundFailed = {};
+let lastGround = 0;
+
+function initGL() {
+  if (renderer || glFailed || typeof THREE === 'undefined') return;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true });
+  } catch (err) {
+    glFailed = true;
+    settings.cam = 'top';
+    document.getElementById('cam').value = 'top';
+    saveSettings();
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x9fb8c8);
+  camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.5, 6000);
+
+  const base = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000),
+                              new THREE.MeshBasicMaterial({ color: 0xf1eecf }));
+  base.rotation.x = -Math.PI / 2;
+  base.position.y = -0.2;
+  scene.add(base);
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.6);
+  sun.position.set(0.4, 1, 0.3);
+  scene.add(sun);
+  carMesh = buildCar(0xe33333, 1);
+  scene.add(carMesh);
+  ghostMesh = buildCar(0x4ab3ff, 0.35);
+  scene.add(ghostMesh);
+}
+
+// The car is built around the origin at the height of the wheel centres, with the nose at -z.
+function buildCar(colour, opacity) {
+  const g = new THREE.Group();
+  const transparent = opacity < 1;
+  const mat = c => new THREE.MeshLambertMaterial({ color: c, transparent, opacity });
+  const box = (w, h, d, c, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c));
+    m.position.set(x, y, z);
+    g.add(m);
+    return m;
+  };
+
+  // Main body, slightly narrower at the nose, with dark side skirts
+  // Wedge-shaped body: a side profile (low nose, rising to the roof, falling at the tail),
+  // extruded across the car's width.
+  const profile = new THREE.Shape();
+  profile.moveTo(-2.1, 0.12);
+  profile.lineTo(-2.1, 0.34);
+  profile.lineTo(-1.1, 0.52);
+  profile.lineTo(0.2, 0.6);
+  profile.lineTo(1.6, 0.5);
+  profile.lineTo(2.1, 0.3);
+  profile.lineTo(2.1, 0.12);
+  profile.closePath();
+  const bodyWidth = 1.9;
+  const bodyGeo = new THREE.ExtrudeGeometry(profile, { depth: bodyWidth, bevelEnabled: false });
+  bodyGeo.rotateY(-Math.PI / 2);                 // profile along z, extrusion across x
+  bodyGeo.translate(bodyWidth / 2, 0, 0);        // centre the body on the car
+  g.add(new THREE.Mesh(bodyGeo, mat(colour)));
+  box(1.9, 0.12, 3.8, 0x1a1a1a, 0, 0.1, 0);           // skirts and undertray
+  // Glasshouse: cabin with a sloped windscreen and rear window
+  box(1.6, 0.4, 2.0, 0x1b2633, 0, 0.72, 0.2);
+  box(1.42, 0.08, 1.7, colour, 0, 0.97, 0.2);         // roof
+  box(1.5, 0.3, 0.12, 0x202c3a, 0, 0.76, -0.82);      // windscreen
+  box(1.5, 0.3, 0.12, 0x202c3a, 0, 0.76, 1.22);       // rear window
+  // Rear spoiler on two uprights
+  box(1.9, 0.08, 0.36, 0x111111, 0, 0.66, 2.0);
+  box(0.08, 0.22, 0.08, 0x111111, -0.7, 0.55, 1.95);
+  box(0.08, 0.22, 0.08, 0x111111, 0.7, 0.55, 1.95);
+  // Wing mirrors
+  box(0.18, 0.12, 0.22, colour, -1.05, 0.7, -0.5);
+  box(0.18, 0.12, 0.22, colour, 1.05, 0.7, -0.5);
+  // Front grille and bumper
+  box(1.2, 0.2, 0.08, 0x202020, 0, 0.22, -2.13);
+  box(1.9, 0.14, 0.1, 0x151515, 0, 0.12, -2.12);
+  // Headlight bars and tail light bars
+  box(0.5, 0.1, 0.06, 0xfff6c8, -0.6, 0.4, -2.12);
+  box(0.5, 0.1, 0.06, 0xfff6c8, 0.6, 0.4, -2.12);
+  box(1.6, 0.12, 0.06, 0xd01f1f, 0, 0.42, 2.12);
+  // Exhausts
+  const pipe = (x) => {
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.16, 10), mat(0x9a9a9a));
+    p.rotation.x = Math.PI / 2;
+    p.position.set(x, 0.14, 2.12);
+    g.add(p);
+  };
+  pipe(-0.45);
+  pipe(0.45);
+
+  // Wheels: tyres with a rim and hub, resting on the ground
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const cx = sx * 1.05, cz = sz * 1.35;
+      const tyre = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.28, 18), mat(0x111111));
+      tyre.rotation.z = Math.PI / 2;
+      tyre.position.set(cx, 0, cz);
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.3, 14), mat(0x8c9aa6));
+      rim.rotation.z = Math.PI / 2;
+      rim.position.set(cx, 0, cz);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.32, 8), mat(0xd8d8d8));
+      hub.rotation.z = Math.PI / 2;
+      hub.position.set(cx, 0, cz);
+      g.add(tyre, rim, hub);
+    }
+  }
+  return g;
+}
+
+// A flat strip along the track between two offsets (metres) from the centreline.
+function ribbon(P, Nrm, offA, offB, y, colour, closed) {
+  const n = P.length, last = closed ? n : n - 1;
+  const pos = [], idx = [];
+  for (let i = 0; i < n; i++) {
+    const p = P[i], q = Nrm[i];
+    pos.push(p.x + q.x * offA, y, -(p.y + q.y * offA));
+    pos.push(p.x + q.x * offB, y, -(p.y + q.y * offB));
+  }
+  for (let i = 0; i < last; i++) {
+    const j = (i + 1) % n;
+    const a = 2 * i, b = 2 * i + 1, c = 2 * j, d = 2 * j + 1;
+    idx.push(a, c, b, b, c, d);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setIndex(idx);
+  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide }));
+}
+
+function rebuildTrackGroup() {
+  if (!scene || !track) return;
+  if (trackGroup) { scene.remove(trackGroup); trackGroup = null; }
+  const pal = palette();
+  const g = new THREE.Group();
+  const P = track.P, N = track.Nrm;
+  g.add(ribbon(P, N, -WALL, WALL, 0.02, pal.shoulder3, true));               // shoulder
+  g.add(ribbon(P, N, -HALF_WIDTH, HALF_WIDTH, 0.05, pal.road3, true));       // road
+  g.add(ribbon(P, N, HALF_WIDTH - 0.25, HALF_WIDTH, 0.07, 0xffffff, true));   // edge lines
+  g.add(ribbon(P, N, -HALF_WIDTH, -HALF_WIDTH + 0.25, 0.07, 0xffffff, true));
+  for (let i = 0; i < P.length - 1; i += 6) {                                 // dashed centre line
+    const e = Math.min(i + 2, P.length - 1);
+    g.add(ribbon(P.slice(i, e + 1), N.slice(i, e + 1), -0.12, 0.12, 0.08, 0xffffff, false));
+  }
+  const p0 = P[0], tx = Math.cos(track.startH), ty = Math.sin(track.startH);
+  const nS = { x: -ty, y: tx };
+  const A = { x: p0.x - tx * 0.6, y: p0.y - ty * 0.6 };
+  const B = { x: p0.x + tx * 0.6, y: p0.y + ty * 0.6 };
+  g.add(ribbon([A, B], [nS, nS], -HALF_WIDTH, HALF_WIDTH, 0.09, 0xffffff, false));  // start line
+  scene.add(g);
+  trackGroup = g;
+}
+
+function clearGround() {
+  if (!scene) return;
+  for (const k in groundTiles) {
+    scene.remove(groundTiles[k].mesh);
+    groundTiles[k].mesh.geometry.dispose();
+    delete groundTiles[k];
+  }
+  for (const k in groundFailed) delete groundFailed[k];
+}
+
+function createGroundTile(tx, ty, key, go, mpp) {
+  const size = 256 * mpp;
+  const cx = (tx * 256 + 128 - go.gx) * mpp, cz = (ty * 256 + 128 - go.gy) * mpp;
+  const mat = new THREE.MeshBasicMaterial({ color: 0xf1eecf });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(cx, 0, cz);
+  scene.add(mesh);
+  groundTiles[key] = { mesh, cx, cz };
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const tex = new THREE.Texture(img);
+    tex.needsUpdate = true;
+    mat.map = tex;
+    mat.color.set(0xffffff);
+    mat.needsUpdate = true;
+  };
+  img.onerror = () => {
+    scene.remove(mesh);
+    mesh.geometry.dispose();
+    delete groundTiles[key];
+    groundFailed[key] = performance.now();
+  };
+  img.src = tileUrl(GROUND_ZOOM, tx, ty);
+}
+
+function updateGround() {
+  const now = performance.now();
+  if (now - lastGround < 400) return;
+  lastGround = now;
+  const lat = track.lat0 + car.y / track.ky, lon = track.lon0 + car.x / track.kx;
+  const gc = mercator(lat, lon, GROUND_ZOOM);
+  const go = mercator(track.lat0, track.lon0, GROUND_ZOOM);
+  const mpp = 156543.03392 * Math.cos(track.lat0 * Math.PI / 180) / Math.pow(2, GROUND_ZOOM);
+  const R = GROUND_RADIUS / mpp;
+  const max = Math.pow(2, GROUND_ZOOM) - 1;
+  const tx0 = Math.floor((gc.gx - R) / 256), tx1 = Math.floor((gc.gx + R) / 256);
+  const ty0 = Math.max(0, Math.floor((gc.gy - R) / 256));
+  const ty1 = Math.min(max, Math.floor((gc.gy + R) / 256));
+  for (let tx = tx0; tx <= tx1; tx++) {
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const key = `${tx}/${ty}`;
+      if (groundTiles[key]) continue;
+      if (groundFailed[key] && now - groundFailed[key] < 5000) continue;
+      createGroundTile(tx, ty, key, go, mpp);
+    }
+  }
+  for (const key in groundTiles) {
+    const t = groundTiles[key];
+    if (Math.hypot(t.cx - car.x, t.cz + car.y) > GROUND_RADIUS + 400) {
+      scene.remove(t.mesh);
+      t.mesh.geometry.dispose();
+      delete groundTiles[key];
+    }
+  }
+}
+
+// ---------- Buildings (from OpenStreetMap footprints) ----------
+let buildingsFor = null, buildingGroup = null, buildingItems = [], buildingMats = null;
+const buildingCache = {};   // area key -> building footprints, kept in memory
+const BUILDING_COLOURS = [0xd9d4c7, 0xc9c2b0, 0xe5e0d5, 0xb9b5ab, 0xd8c9b0];
+const BUILDING_SHOW_M = 350;
+
+function buildingHeight(tags) {
+  const h = parseFloat(tags.height);
+  if (isFinite(h) && h > 0) return Math.min(200, Math.max(3, h));
+  const levels = parseFloat(tags['building:levels']);
+  if (isFinite(levels) && levels > 0) return Math.min(200, Math.max(3, levels * 3.2));
+  return 8;
+}
+
+async function fetchBuildings(lat, lon) {
+  const q = `[out:json][timeout:60];(way(around:${GEN.RADIUS_M},${lat},${lon})["building"];);out geom;`;
+  for (const ep of GEN.OVERPASS) {
+    try {
+      const r = await fetch(ep, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(q),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      return (j.elements || [])
+        .filter(w => w.geometry && w.geometry.length > 3)
+        .map(w => ({
+          h: buildingHeight(w.tags || {}),
+          ring: w.geometry.slice(0, -1).map(p => [p.lat, p.lon]),
+        }));
+    } catch (e) { /* try the next server */ }
+  }
+  return null;
+}
+
+function clearBuildings() {
+  if (buildingGroup && scene) {
+    scene.remove(buildingGroup);
+    buildingGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  }
+  buildingGroup = null;
+  buildingItems = [];
+}
+
+async function rebuildBuildings() {
+  const key = track.key, areaKey = currentArea;
+  buildingsFor = key;
+  clearBuildings();
+  if (!areaKey || !lib.areas[areaKey]) return;
+  if (!buildingCache[areaKey]) {
+    const area = lib.areas[areaKey];
+    const list = await fetchBuildings(area.lat, area.lon);
+    if (!list) return;                  // could not fetch: no buildings, try again next time
+    buildingCache[areaKey] = list;
+  }
+  if (!track || track.key !== key || !scene) return;   // the track changed while loading
+  buildBuildingMeshes(buildingCache[areaKey]);
+}
+
+// A spatial grid of the track, so checks against the shoulder stay fast.
+function buildTrackGrid() {
+  const cell = 20, grid = new Map();
+  for (const p of track.P) {
+    const k = Math.floor(p.x / cell) + ',' + Math.floor(p.y / cell);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(p);
+  }
+  return { cell, grid };
+}
+
+// True if the point is within r metres of the track.
+function nearCorridor(tg, x, y, r) {
+  const cx = Math.floor(x / tg.cell), cy = Math.floor(y / tg.cell);
+  for (let i = -1; i <= 1; i++) {
+    for (let j = -1; j <= 1; j++) {
+      const list = tg.grid.get((cx + i) + ',' + (cy + j));
+      if (!list) continue;
+      for (const p of list) {
+        if (Math.hypot(p.x - x, p.y - y) < r) return true;
+      }
+    }
+  }
+  return false;
+}
+
+// True if the building's outline comes within the shoulder zone of the track.
+function footprintTouchesTrack(pts, tg) {
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const L = Math.hypot(b.x - a.x, b.y - a.y);
+    const n = Math.max(1, Math.ceil(L / 3));
+    for (let k = 0; k <= n; k++) {
+      const t = k / n;
+      if (nearCorridor(tg, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, WALL)) return true;
+    }
+  }
+  return false;
+}
+
+function buildBuildingMeshes(list) {
+  if (!buildingMats) buildingMats = BUILDING_COLOURS.map(c => new THREE.MeshLambertMaterial({ color: c }));
+  buildingGroup = new THREE.Group();
+  buildingItems = [];
+  const tg = buildTrackGrid();
+  list.forEach((b, i) => {
+    const pts = b.ring.map(([la, lo]) => new THREE.Vector2((lo - track.lon0) * track.kx, (la - track.lat0) * track.ky));
+    // The shoulder takes precedence: leave out any building that touches the track's shoulder zone.
+    let mx = 0, my = 0;
+    for (const p of pts) { mx += p.x; my += p.y; }
+    mx /= pts.length; my /= pts.length;
+    if (footprintTouchesTrack(pts, tg) || nearCorridor(tg, mx, my, WALL)) return;
+    let geo;
+    try {
+      geo = new THREE.ExtrudeGeometry(new THREE.Shape(pts), { depth: b.h, bevelEnabled: false });
+    } catch (e) { return; }             // skip footprints that cannot be triangulated
+    geo.rotateX(-Math.PI / 2);          // stand the footprint on the ground, extruded upwards
+    const mesh = new THREE.Mesh(geo, buildingMats[i % buildingMats.length]);
+    mesh.visible = false;
+    buildingGroup.add(mesh);
+    let cx = 0, cy = 0;
+    for (const p of pts) { cx += p.x; cy += p.y; }
+    buildingItems.push({ mesh, x: cx / pts.length, z: -cy / pts.length });
+  });
+  scene.add(buildingGroup);
+}
+
+// Only show buildings near the car, to keep the scene light.
+function updateBuildings() {
+  for (const b of buildingItems) {
+    b.mesh.visible = Math.hypot(b.x - car.x, b.z + car.y) < BUILDING_SHOW_M;
+  }
+}
+
+function render3D(shakeX, shakeY) {
+  initGL();
+  if (!scene) return;
+  if (!trackGroup) rebuildTrackGroup();
+  if (track && buildingsFor !== track.key) rebuildBuildings();
+  updateBuildings();
+  updateRemoteCars();
+  updateGround();
+
+  carMesh.position.set(car.x, 0.35, -car.y);
+  carMesh.rotation.y = car.h - Math.PI / 2;
+
+  // Ghost car (best lap), hidden when there is no ghost to show
+  const gh = ghostNow();
+  ghostMesh.visible = !!gh;
+  if (gh) {
+    ghostMesh.position.set(gh.x, 0.35, -gh.y);
+    ghostMesh.rotation.y = gh.h - Math.PI / 2;
+  }
+
+  const fx = Math.cos(car.h), fz = -Math.sin(car.h);
+  const p = carMesh.position;
+  camera.position.set(p.x - fx * CHASE_DIST + shakeX * 0.05, p.y + CHASE_HEIGHT + shakeY * 0.05, p.z - fz * CHASE_DIST);
+  const speed = Math.hypot(car.vx, car.vy);
+  camera.fov = settings.reduceMotion ? 60 : 60 + 18 * Math.min(1, speed / 60);   // wider view at speed
+  camera.updateProjectionMatrix();
+  camera.lookAt(p.x + fx * 25, p.y + 0.6, p.z + fz * 25);
+  renderer.render(scene, camera);
+}
+
+// ---------- Drawing and HUD ----------
+
+let frameDt = 0.016;
+
+// Give every point of the track the name of the nearest saved street segment.
+function labelTrackPoints(pts, streets) {
+  return pts.map(p => {
+    let best = { d: Infinity, name: '' };
+    for (const s of streets || []) {
+      for (let i = 0; i < s.pts.length - 1; i++) {
+        const ax = s.pts[i].x, ay = s.pts[i].y;
+        const dx = s.pts[i + 1].x - ax, dy = s.pts[i + 1].y - ay;
+        const L2 = dx * dx + dy * dy;
+        const t = L2 ? Math.max(0, Math.min(1, ((p.x - ax) * dx + (p.y - ay) * dy) / L2)) : 0;
+        const d = Math.hypot(p.x - (ax + t * dx), p.y - (ay + t * dy));
+        if (d < best.d) best = { d, name: s.name };
+      }
+    }
+    return best.name;
+  });
+}
+
+// The street name at a given distance along the loop.
+function streetAtArc(s) {
+  if (!track.streetNames || !track.streetNames.length) return '';
+  const i = firstAtLeast(track.cum, s);
+  return track.streetNames[Math.min(i, track.streetNames.length - 1)];
+}
+
+// Screen position of a track point in the 3D view, or null if it is behind the camera or off screen.
+function worldToScreen3D(x, y, W, H) {
+  if (!camera) return null;
+  const p = new THREE.Vector3(x, 0.5, -y);
+  p.applyMatrix4(camera.matrixWorldInverse);
+  if (p.z > -0.5) return null;                 // behind the camera
+  p.applyMatrix4(camera.projectionMatrix);
+  if (Math.abs(p.x) > 1 || Math.abs(p.y) > 1) return null;
+  return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H];
+}
+
+// Street names over the third-person view, for the nearest named streets around the car.
+function drawStreetLabels(W, H) {
+  if (!use3D() || !track.streets || !track.streets.length) return;
+  const seen = new Set();
+  const near = [];
+  for (const s of track.streets) {
+    if (!s.name || seen.has(s.name)) continue;
+    const m = s.pts[Math.floor(s.pts.length / 2)];
+    const d = Math.hypot(m.x - car.x, m.y - car.y);
+    if (d > 250) continue;
+    seen.add(s.name);
+    near.push({ name: s.name, x: m.x, y: m.y, d });
+  }
+  near.sort((a, b) => a.d - b.d);
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'center';
+  for (const n of near.slice(0, 5)) {
+    const sp = worldToScreen3D(n.x, n.y, W, H);
+    if (!sp) continue;
+    const w = ctx.measureText(n.name).width + 14;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(sp[0] - w / 2, sp[1] - 10, w, 20);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(n.name, sp[0], sp[1] + 5);
+  }
+  ctx.textAlign = 'left';
+}
+
+function draw() {
+  const W = cv.width, H = cv.height;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  glCanvas.style.display = use3D() ? 'block' : 'none';
+  if (!track) {
+    ctx.fillStyle = '#2e3b2e';
+    ctx.fillRect(0, 0, W, H);
+    return;
+  }
+
+  // Screen shake: decays over time, off when reduce motion is on
+  shake = Math.max(0, shake - frameDt * 40);
+  const sx = (Math.random() - 0.5) * shake;
+  const sy = (Math.random() - 0.5) * shake;
+
+  if (use3D()) {
+    render3D(sx, sy);
+    ctx.clearRect(0, 0, W, H);
+  } else {
+    renderTopDown(W, H, sx, sy);
+  }
+  drawMinimap(W, H);
+  drawSpeedLines(W, H);
+  drawSparks(frameDt);
+  drawSpeedometer(W, H);
+  drawPreview(W, H);
+  drawStreetLabels(W, H);
+}
+
+function hud() {
+  document.getElementById('time').textContent = clock.toFixed(2);
+  document.getElementById('lap').textContent = laps;
+  document.getElementById('last').textContent = lastLap ? lastLap.toFixed(2) + ' s' : '-';
+  document.getElementById('best').textContent = bestLap ? bestLap.toFixed(2) + ' s' : '-';
+  const speed = Math.hypot(car.vx, car.vy);
+  document.getElementById('speed').textContent = Math.round(speed * 3.6);
+  document.getElementById('gear').textContent = car.v < -0.5 ? '(reverse)' : '';
+
+  const d = lapDelta();
+  const deltaEl = document.getElementById('delta');
+  if (d === null) {
+    deltaEl.textContent = '';
+  } else {
+    deltaEl.textContent = `${d >= 0 ? '+' : ''}${d.toFixed(2)} s vs best`;
+    deltaEl.style.color = d <= 0 ? '#7fdb7f' : '#ff7f7f';
+  }
+
+  let msg;
+  if (car.onRoad) {
+    msg = 'Accelerate, brake or reverse, steer. R restarts.';
+  } else if (car.onShoulder) {
+    msg = 'On the shoulder: slowed down. Get back on the road.';
+  } else {
+    msg = 'Wall: you cannot leave the track.';
+  }
+  if (glFailed) {
+    msg = 'Third person could not start 3D graphics on this computer (see the tips below). Showing top-down.';
+  } else if (settings.cam === 'chase' && typeof THREE === 'undefined') {
+    msg = 'Third person needs the 3D library, which did not load. Check your internet connection. Showing top-down.';
+  } else if (!use3D() && settings.map && tilesOK === 0 && tilesFailed > 0) {
+    msg = 'Map tiles are not loading. Check your internet connection, or untick Map background.';
+  }
+  document.getElementById('msg').textContent = msg;
+  document.getElementById('streetSign').textContent = car.street || 'Unnamed road';
+}
+
+// ---------- Settings panel wiring ----------
+
+function refreshKeyButtons() {
+  document.querySelectorAll('button[data-action]').forEach(btn => {
+    const action = btn.dataset.action;
+    btn.textContent = waitingAction === action ? 'Press a key…' : settings.keys[action][0].replace(/^Key/, '').replace(/^Arrow/, '');
+  });
+}
+
+function wireSettings() {
+  document.getElementById('hudToggle').onclick = () => {
+    const collapsed = document.getElementById('hudBody').classList.toggle('collapsed');
+    document.getElementById('hudToggle').textContent = collapsed ? 'Show' : 'Hide';
+  };
+  document.getElementById('openSettings').onclick = () =>
+    document.getElementById('settingsPanel').classList.toggle('open');
+
+  const cam = document.getElementById('cam');
+  cam.value = settings.cam;
+  cam.onchange = () => { settings.cam = cam.value; saveSettings(); };
+
+  const map = document.getElementById('mapToggle');
+  map.checked = settings.map;
+  map.onchange = () => { settings.map = map.checked; saveSettings(); };
+
+  const sound = document.getElementById('sound');
+  sound.checked = settings.sound;
+  sound.onchange = () => { settings.sound = sound.checked; saveSettings(); initAudio(); };
+
+  const reduce = document.getElementById('reduceMotion');
+  reduce.checked = settings.reduceMotion;
+  reduce.onchange = () => { settings.reduceMotion = reduce.checked; saveSettings(); };
+
+  const hc = document.getElementById('highContrast');
+  hc.checked = settings.highContrast;
+  hc.onchange = () => {
+    settings.highContrast = hc.checked; saveSettings();
+    rebuildTrackGroup();
+  };
+
+  document.querySelectorAll('button[data-action]').forEach(btn => {
+    btn.onclick = () => { waitingAction = btn.dataset.action; refreshKeyButtons(); };
+  });
+  refreshKeyButtons();
+
+  document.getElementById('resetSettings').onclick = () => {
+    settings = JSON.parse(JSON.stringify(DEFAULTS));
+    saveSettings();
+    location.reload();
+  };
+}
+wireSettings();
+
+// Browsers only allow sound after a click or key press, so start audio on the first click too.
+addEventListener('pointerdown', initAudio);
+
+// ---------- Main loop ----------
+
+let lastT = performance.now();
+function frame(t) {
+  const dt = Math.min(0.05, (t - lastT) / 1000);
+  lastT = t;
+  frameDt = dt;
+  if (track && car && !paused) {
+    update(dt);
+    updateAudio();
+  }
+  draw();
+  if (track && car) hud();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+<script>
+// ---------- Track finder (runs in the browser, using OpenStreetMap and Nominatim) ----------
+// This is the same method as the Python track finder: drivable roads are turned into a graph,
+// loops are built from two different routes between two points, then each loop is scored.
+const GEN = {
+  RADIUS_M: 2500, MIN_LEN: 1500, MAX_LEN: 4000, SEEDS: 200, TOP_N: 12,
+  DIVERSITY: 0.3, TARGET_RIGHT: 0.575, RULES: 5, MAX_PER_AREA: 150,
+  NOMINATIM: 'https://nominatim.openstreetmap.org/search',
+  OVERPASS: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'],
+  HWY: 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link',
+};
+const LIB_KEY = 'racer_areas_v1', FAV_KEY = 'racer_favs_v1';
+let lib = { areas: {}, last: null };
+let favs = {};
+let currentArea = null;
+try { lib = JSON.parse(localStorage.getItem(LIB_KEY) || 'null') || lib; } catch (e) {}
+try { favs = JSON.parse(localStorage.getItem(FAV_KEY) || '{}'); } catch (e) {}
+
+function setStatus(t) {
+  document.getElementById('status').textContent = t;
+  if (typeof menuStatus === 'function') menuStatus(t);
+}
+function saveLib() { localStorage.setItem(LIB_KEY, JSON.stringify(lib)); }
+function saveFavs() { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function wrapAng(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
+
+// ---------- Place search ----------
+async function geocodeOnce(q) {
+  let r;
+  try {
+    r = await fetch(`${GEN.NOMINATIM}?format=json&limit=1&q=${encodeURIComponent(q)}`);
+  } catch (e) {
+    throw new Error('Could not reach the place-name service from this page. Check the console (F12) for the reason, or try another browser or network.');
+  }
+  if (!r.ok) throw new Error('The place-name service did not respond. Try again in a moment.');
+  const hits = await r.json();
+  if (!hits.length) return null;
+  return { lat: +hits[0].lat, lon: +hits[0].lon, name: hits[0].display_name };
+}
+
+async function geocode(q) {
+  const variants = [q];
+  // A Canadian postal code on its own is often not found, so add the country.
+  // Accepts H9A 3B2, h9a3b2, or H9A-3B2.
+  const pc = q.replace(/[\s-]/g, '').toUpperCase();
+  if (/^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(pc)) variants.unshift(pc.slice(0, 3) + ' ' + pc.slice(3) + ', Canada');
+  for (const v of variants) {
+    const hit = await geocodeOnce(v);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+// ---------- Roads from OpenStreetMap ----------
+async function fetchRoads(lat, lon) {
+  const q = `[out:json][timeout:60];(way(around:${GEN.RADIUS_M},${lat},${lon})["highway"~"^(${GEN.HWY})$"]["service"!~"^(parking_aisle|driveway)$"];);out geom;`;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    for (const ep of GEN.OVERPASS) {
+      try {
+        const r = await fetch(ep, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: 'data=' + encodeURIComponent(q),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const j = await r.json();
+        return j.elements || [];
+      } catch (e) {
+        setStatus(`Road server busy, trying another (attempt ${attempt} of 3)…`);
+      }
+    }
+    await sleep(10000 * attempt);
+  }
+  throw new Error('The road servers are busy. Wait a few minutes and search again.');
+}
+
+// Build a graph where every road point is a node, so bends are kept exactly.
+function buildGraph(elements, lat0, lon0) {
+  const { kx, ky } = metresPerDegree(lat0);
+  const idx = new Map();
+  const xy = [], ll = [], keys = [], adj = [], edges = [];
+  const nodeOf = (la, lo) => {
+    const k = la.toFixed(6) + ',' + lo.toFixed(6);
+    let i = idx.get(k);
+    if (i === undefined) {
+      i = xy.length;
+      idx.set(k, i);
+      xy.push({ x: (lo - lon0) * kx, y: (la - lat0) * ky });
+      ll.push([la, lo]);
+      keys.push(k);
+      adj.push([]);
+    }
+    return i;
+  };
+  for (const w of elements) {
+    const g = w.geometry || [];
+    for (let i = 0; i < g.length - 1; i++) {
+      const u = nodeOf(g[i].lat, g[i].lon), v = nodeOf(g[i + 1].lat, g[i + 1].lon);
+      if (u === v) continue;
+      const len = Math.hypot(xy[u].x - xy[v].x, xy[u].y - xy[v].y);
+      const eid = edges.length;
+      edges.push({ u, v, len, name: (w.tags && w.tags.name) || '' });
+      adj[u].push({ to: v, eid });
+      adj[v].push({ to: u, eid });
+    }
+  }
+  return { n: xy.length, xy, ll, keys, adj, edges };
+}
+
+// ---------- Shortest paths ----------
+class Heap {
+  constructor() { this.a = []; }
+  get size() { return this.a.length; }
+  push(d, n) {
+    const a = this.a;
+    a.push([d, n]);
+    let i = a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (a[p][0] <= a[i][0]) break;
+      [a[p], a[i]] = [a[i], a[p]];
+      i = p;
+    }
+  }
+  pop() {
+    const a = this.a, top = a[0], last = a.pop();
+    if (a.length) {
+      a[0] = last;
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i;
+        if (l < a.length && a[l][0] < a[m][0]) m = l;
+        if (r < a.length && a[r][0] < a[m][0]) m = r;
+        if (m === i) break;
+        [a[m], a[i]] = [a[i], a[m]];
+        i = m;
+      }
+    }
+    return top;
+  }
+}
+
+function dijkstra(G, src, target, cutoff, wfn) {
+  const n = G.n;
+  const dist = new Float64Array(n).fill(Infinity);
+  const pn = new Int32Array(n).fill(-1), pe = new Int32Array(n).fill(-1);
+  dist[src] = 0;
+  const h = new Heap();
+  h.push(0, src);
+  while (h.size) {
+    const [d, u] = h.pop();
+    if (d > dist[u]) continue;
+    if (u === target || d > cutoff) break;
+    for (const { to, eid } of G.adj[u]) {
+      const nd = d + wfn(eid);
+      if (nd < dist[to]) { dist[to] = nd; pn[to] = u; pe[to] = eid; h.push(nd, to); }
+    }
+  }
+  return { dist, pn, pe };
+}
+
+function pathTo(res, src, tgt) {
+  const nodes = [tgt], edges = [];
+  let c = tgt;
+  while (c !== src) { edges.push(res.pe[c]); c = res.pn[c]; nodes.push(c); }
+  return { nodes: nodes.reverse(), edges: edges.reverse() };
+}
+
+// Two different routes from a to b make a loop. Returns null if the routes overlap.
+function makeLoop(G, a, b) {
+  const base = eid => G.edges[eid].len;
+  const r1 = dijkstra(G, a, b, Infinity, base);
+  if (r1.dist[b] === Infinity) return null;
+  const p1 = pathTo(r1, a, b);
+  const used = new Set(p1.edges);
+  const pen = eid => G.edges[eid].len * (used.has(eid) ? 20 : 1);
+  const r2 = dijkstra(G, b, a, Infinity, pen);
+  if (r2.dist[a] === Infinity) return null;
+  const p2 = pathTo(r2, b, a);
+  if (p2.edges.some(e => used.has(e))) return null;            // no road used twice (no spurs)
+  const inner = new Set(p1.nodes.slice(1, -1));
+  if (p2.nodes.slice(1, -1).some(n => inner.has(n))) return null; // no crossing points (no figure-eights)
+  const nodes = p1.nodes.concat(p2.nodes.slice(1));
+  const edges = p1.edges.concat(p2.edges);
+  return { nodes, edges, length: edges.reduce((s, e) => s + G.edges[e].len, 0) };
+}
+
+// ---------- Geometry and scoring ----------
+// Resample a line to points 10 m apart (same as the Python version).
+function resampleLine(pts) {
+  const c = [0];
+  for (let i = 1; i < pts.length; i++) c.push(c[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y));
+  const L = c[c.length - 1];
+  const n = Math.max(2, Math.floor(L / 10));
+  const st = L / n;
+  const X = [], Y = [];
+  let j = 0;
+  for (let k = 0; k <= n; k++) {
+    const s = k * st;
+    while (j < c.length - 2 && c[j + 1] < s) j++;
+    const seg = c[j + 1] - c[j];
+    const t = seg ? (s - c[j]) / seg : 0;
+    X.push(pts[j].x + (pts[j + 1].x - pts[j].x) * t);
+    Y.push(pts[j].y + (pts[j + 1].y - pts[j].y) * t);
+  }
+  return { X, Y, step: st };
+}
+
+// True if two parts of the loop come close together while far apart along the loop.
+function passesItself(G, nodes) {
+  const { X, Y, step } = resampleLine(nodes.map(n => G.xy[n]));
+  const n = X.length, L = (n - 1) * step;
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const da0 = (j - i) * step;
+      const da = Math.min(da0, L - da0);
+      if (da <= 150) continue;
+      if (Math.hypot(X[i] - X[j], Y[i] - Y[j]) < 30) return true;
+    }
+  }
+  return false;
+}
+
+function runsOf(mask) {
+  const out = [];
+  let start = null;
+  for (let i = 0; i < mask.length; i++) {
+    if (mask[i] && start === null) start = i;
+    else if (!mask[i] && start !== null) { out.push([start, i - 1]); start = null; }
+  }
+  if (start !== null) out.push([start, mask.length - 1]);
+  return out;
+}
+
+function analyseLine(X, Y, step) {
+  const N = X.length;
+  const h = [];
+  for (let i = 0; i < N - 1; i++) h.push(Math.atan2(Y[i + 1] - Y[i], X[i + 1] - X[i]));
+  const k = 3, M = h.length - 2 * k;
+  if (M <= 0) return { straights: [], corners: [], right_share: 0, segments: [] };
+  const straight = [];
+  for (let j = 0; j < M; j++) straight.push(Math.abs(wrapAng(h[j + 2 * k] - h[j])) < 5 * Math.PI / 180);
+
+  const straights = [];
+  for (const [s, e] of runsOf(straight)) {
+    const len = (e - s + 1) * step;
+    if (len >= 300) straights.push({ start: (s + k) * step, len });
+  }
+
+  const raw = [];
+  for (const [s, e] of runsOf(straight.map(v => !v))) {
+    let total = 0;
+    for (let i = s + k + 1; i <= e + k; i++) total += wrapAng(h[i] - h[i - 1]);
+    const deg = total * 180 / Math.PI;
+    raw.push({ start: (s + k) * step, end: (e + k) * step, len: (e - s + 1) * step,
+               deg, dir: deg < 0 ? 'right' : 'left', type: null });
+  }
+  for (const c of raw) {
+    const a = Math.abs(c.deg);
+    if (a >= 135) c.type = 'hairpin';
+    else if (a >= 20 && c.len >= 40) c.type = 'sweeper';
+  }
+  for (let i = 1; i < raw.length; i++) {
+    const prev = raw[i - 1], cur = raw[i];
+    if (prev.dir !== cur.dir && cur.start - prev.end < 80 &&
+        Math.abs(prev.deg) >= 20 && Math.abs(cur.deg) >= 20 &&
+        prev.type !== 'hairpin' && cur.type !== 'hairpin') {
+      prev.type = cur.type = 'chicane';
+    }
+  }
+  const corners = raw.filter(c => c.type);
+  const right_share = corners.length ? corners.filter(c => c.dir === 'right').length / corners.length : 0;
+  const segments = straights.map(s => ({ start: s.start, text: `${Math.round(s.start)} m: straight, ${Math.round(s.len)} m` }))
+    .concat(corners.map(c => ({ start: c.start, text: `${Math.round(c.start)} m: ${c.type} ${c.dir}, ${Math.round(Math.abs(c.deg))} degrees` })));
+  segments.sort((a, b) => a.start - b.start);
+  return { straights, corners, right_share, segments };
+}
+
+function scoreLoop(a) {
+  const straightPts = Math.min(a.straights.length, 3) / 3 * 30;
+  const types = new Set(a.corners.map(c => c.type));
+  const variety = 10 * ['hairpin', 'chicane', 'sweeper'].filter(t => types.has(t)).length;
+  const sharePts = a.corners.length ? 40 * Math.max(0, 1 - Math.abs(a.right_share - GEN.TARGET_RIGHT) / GEN.TARGET_RIGHT) : 0;
+  return Math.round((straightPts + variety + sharePts) * 10) / 10;
+}
+
+function hashString(s) {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h.toString(16);
+}
+
+function makeRecord(G, c) {
+  const pts = c.nodes.map(n => G.xy[n]);
+  const { X, Y, step } = resampleLine(pts);
+  const a = analyseLine(X, Y, step);
+  const latlng = c.nodes.map(n => [+G.ll[n][0].toFixed(6), +G.ll[n][1].toFixed(6)]);
+  const cells = Array.from(new Set(latlng.map(([la, lo]) => Math.round(la * 1e4) + ',' + Math.round(lo * 1e4))));
+  const key = hashString(c.nodes.map(n => G.keys[n]).sort().join('|'));
+  // Street names along the loop: each run of edges with the same name becomes one short polyline.
+  const streets = [];
+  let i = 0;
+  while (i < c.edges.length) {
+    const name = G.edges[c.edges[i]].name;
+    let j = i;
+    while (j + 1 < c.edges.length && G.edges[c.edges[j + 1]].name === name) j++;
+    const idxs = [];
+    for (let k = i; k <= j + 1; k += 4) idxs.push(k);
+    if (idxs[idxs.length - 1] !== j + 1) idxs.push(j + 1);
+    streets.push({ name, pts: idxs.map(k => latlng[k]) });
+    i = j + 1;
+  }
+  return {
+    key, score: scoreLoop(a), length_km: Math.round(c.length / 10) / 100,
+    straights: a.straights.length, corners: a.corners.length,
+    right_pct: Math.round(a.right_share * 100),
+    segments: a.segments.map(s => s.text), latlng, cells, streets,
+  };
+}
+
+// Highest score first, skipping loops that overlap a chosen one too much.
+function pickDiverse(records) {
+  const chosen = [], sets = [];
+  for (const r of [...records].sort((a, b) => b.score - a.score)) {
+    const s = new Set(r.cells);
+    const ok = sets.every(c => {
+      let inter = 0;
+      for (const x of s) if (c.has(x)) inter++;
+      const uni = s.size + c.size - inter;
+      return uni === 0 || inter / uni <= GEN.DIVERSITY;
+    });
+    if (ok) {
+      chosen.push(r);
+      sets.push(s);
+      if (chosen.length === GEN.TOP_N) break;
+    }
+  }
+  return chosen;
+}
+
+function shortName(display) { return display.split(', ').slice(0, 2).join(', '); }
+
+function loopName(rank, r, area) {
+  return `#${rank} · score ${r.score.toFixed(1)} · ${r.length_km.toFixed(2)} km · ${area.place} · ${area.lat.toFixed(4)}, ${area.lon.toFixed(4)}`;
+}
+
+// Generate candidate loops around the graph. Yields to the page now and then to stay responsive.
+async function generateLoops(G, onProgress) {
+  const base = eid => G.edges[eid].len;
+  const found = [];
+  for (let s = 0; s < GEN.SEEDS; s++) {
+    if (s % 10 === 0) { onProgress(s); await sleep(0); }
+    const a = Math.floor(Math.random() * G.n);
+    const res = dijkstra(G, a, -1, 2000, base);
+    const ring = [];
+    for (let i = 0; i < G.n; i++) if (res.dist[i] >= 600 && res.dist[i] <= 2000) ring.push(i);
+    if (!ring.length) continue;
+    for (let t = 0; t < 3; t++) {
+      const b = ring[Math.floor(Math.random() * ring.length)];
+      const loop = makeLoop(G, a, b);
+      if (!loop || loop.length < GEN.MIN_LEN || loop.length > GEN.MAX_LEN) continue;
+      if (passesItself(G, loop.nodes)) continue;
+      found.push(loop);
+    }
+  }
+  return found;
+}
+
+function capArea(area) {
+  const entries = Object.entries(area.loops).sort((a, b) => b[1].score - a[1].score);
+  if (entries.length > GEN.MAX_PER_AREA) {
+    area.loops = Object.fromEntries(entries.slice(0, GEN.MAX_PER_AREA));
+  }
+}
+
+// ---------- Search flow and the area list ----------
+async function runSearch(presetPlace) {
+  const q = document.getElementById('place').value.trim();
+  if (!presetPlace && !q) { setStatus('Type a postal code or address first.'); return; }
+  const btn = document.getElementById('search');
+  btn.disabled = true;
+  try {
+    setStatus('Finding the place…');
+    const place = presetPlace || await geocode(q);
+    if (!place) {
+      setStatus('Could not find that place. Try a street address with the city, e.g. "206 Rue Hebert, Dollard-des-Ormeaux, Quebec, Canada", or a postal code with the country, e.g. "H9A 3B2, Canada".');
+      return;
+    }
+    if (!presetPlace && !confirm(`Search for tracks around:\n\n${place.name}\n\nContinue?`)) { setStatus('Search cancelled.'); return; }
+
+    const key = `${place.lat.toFixed(3)},${place.lon.toFixed(3)}`;
+    let area = lib.areas[key];
+    if (!area || area.rules !== GEN.RULES) {
+      area = { place: shortName(place.name), lat: place.lat, lon: place.lon, rules: GEN.RULES, runs: 0, loops: {} };
+    }
+    area.runs++;
+
+    setStatus('Downloading the roads from OpenStreetMap…');
+    const elements = await fetchRoads(place.lat, place.lon);
+    setStatus('Building the road network…');
+    await sleep(0);
+    const G = buildGraph(elements, place.lat, place.lon);
+    if (G.n < 50) throw new Error('Only a few roads were found here. Try a larger town or city.');
+
+    const found = await generateLoops(G, s => setStatus(`Searching for loops… ${Math.round(s / GEN.SEEDS * 100)}%`));
+    let added = 0;
+    for (const c of found) {
+      const rec = makeRecord(G, c);
+      if (!area.loops[rec.key]) { area.loops[rec.key] = rec; added++; }
+    }
+    capArea(area);
+    lib.areas[key] = area;
+    lib.last = key;
+    currentArea = key;
+    saveLib();
+    refreshAreaSelect();
+    showArea(key);
+    setStatus(`Done: ${added} new loops in ${area.place} (${Object.keys(area.loops).length} saved).`);
+  } catch (e) {
+    setStatus(e.message || 'Something went wrong. Try again.');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function showArea(key) {
+  const area = lib.areas[key];
+  if (!area) return;
+  currentArea = key;
+  lib.last = key;
+  saveLib();
+  refreshAreaSelect();
+  const all = Object.values(area.loops);
+  const favOnly = document.getElementById('favOnly').checked;
+  const items = favOnly
+    ? all.filter(r => favs[r.key]).sort((a, b) => b.score - a.score)
+    : pickDiverse(all);
+  if (!items.length) {
+    setStatus(favOnly ? 'No favourites in this area yet. Press ☆ on a track to save it.' : 'No loops in this area yet.');
+    return;
+  }
+  loadList(items.map((r, i) => ({ ...r, name: loopName(i + 1, r, area) })));
+  updateFavBtn();
+  renderMenuCards();
+}
+
+function refreshAreaSelect() {
+  const sel = document.getElementById('area');
+  const keys = Object.keys(lib.areas);
+  if (!keys.length) {
+    sel.innerHTML = '<option>No areas yet</option>';
+    sel.disabled = true;
+    return;
+  }
+  sel.innerHTML = '';
+  for (const k of keys) {
+    const o = document.createElement('option');
+    o.value = k;
+    o.textContent = lib.areas[k].place;
+    sel.appendChild(o);
+  }
+  sel.disabled = false;
+  if (currentArea) sel.value = currentArea;
+}
+
+function updateFavBtn() {
+  const b = document.getElementById('fav');
+  if (!track) { b.disabled = true; b.textContent = '☆'; return; }
+  b.disabled = false;
+  b.textContent = favs[track.key] ? '★' : '☆';
+}
+
+// Cities for the Random button. A random spot is chosen within about 3 km of one of them.
+const RANDOM_CITIES = [
+  ['Montréal, Canada', 45.50, -73.57], ['Quebec City, Canada', 46.81, -71.21], ['Ottawa, Canada', 45.42, -75.70],
+  ['Toronto, Canada', 43.65, -79.38], ['Vancouver, Canada', 49.28, -123.12], ['New York, USA', 40.71, -74.00],
+  ['Chicago, USA', 41.88, -87.63], ['Los Angeles, USA', 34.05, -118.24], ['Denver, USA', 39.74, -104.99],
+  ['Mexico City, Mexico', 19.43, -99.13], ['Lima, Peru', -12.05, -77.04], ['São Paulo, Brazil', -23.55, -46.63],
+  ['Buenos Aires, Argentina', -34.60, -58.38], ['London, UK', 51.51, -0.12], ['Paris, France', 48.85, 2.35],
+  ['Madrid, Spain', 40.42, -3.70], ['Berlin, Germany', 52.52, 13.40], ['Rome, Italy', 41.90, 12.50],
+  ['Stockholm, Sweden', 59.33, 18.07], ['Moscow, Russia', 55.75, 37.62], ['Istanbul, Turkey', 41.01, 28.98],
+  ['Cairo, Egypt', 30.04, 31.24], ['Lagos, Nigeria', 6.52, 3.38], ['Nairobi, Kenya', -1.29, 36.82],
+  ['Cape Town, South Africa', -33.92, 18.42], ['Dubai, UAE', 25.20, 55.27], ['Mumbai, India', 19.08, 72.88],
+  ['Singapore', 1.35, 103.82], ['Hong Kong', 22.32, 114.17], ['Seoul, South Korea', 37.57, 126.98],
+  ['Tokyo, Japan', 35.68, 139.69], ['Osaka, Japan', 34.69, 135.50], ['Sydney, Australia', -33.87, 151.21],
+  ['Melbourne, Australia', -37.81, 144.96], ['Auckland, New Zealand', -36.85, 174.76],
+  ['Rio de Janeiro, Brazil', -22.91, -43.17], ['Bogotá, Colombia', 4.71, -74.07], ['Santiago, Chile', -33.45, -70.67],
+];
+
+function runRandom() {
+  const [name, la, lo] = RANDOM_CITIES[Math.floor(Math.random() * RANDOM_CITIES.length)];
+  const spot = {
+    lat: la + (Math.random() - 0.5) * 0.06,
+    lon: lo + (Math.random() - 0.5) * 0.06,
+    name: name + ' (random spot)',
+  };
+  setStatus(`Random spot near ${name}…`);
+  runSearch(spot);
+}
+
+function initTrackFinder() {
+  document.getElementById('search').onclick = () => runSearch();
+  document.getElementById('random').onclick = runRandom;
+  document.getElementById('place').onkeydown = e => { if (e.key === 'Enter') runSearch(); };
+  document.getElementById('area').onchange = e => showArea(e.target.value);
+  document.getElementById('fav').onclick = () => {
+    if (!track) return;
+    if (favs[track.key]) delete favs[track.key]; else favs[track.key] = true;
+    saveFavs();
+    updateFavBtn();
+    if (document.getElementById('favOnly').checked && currentArea) showArea(currentArea);
+  };
+  document.getElementById('favOnly').onchange = () => { if (currentArea) showArea(currentArea); };
+  setInterval(updateFavBtn, 500);
+  refreshAreaSelect();
+  if (lib.last && lib.areas[lib.last]) showArea(lib.last);
+  else setStatus('Type a postal code or address and press Search.');
+}
+initTrackFinder();
+</script>
+<script>
+// ============================================================================
+// Start menu: tabs, track cards with mini maps and favourites
+// ============================================================================
+
+const menuEls = {
+  root: document.getElementById('menu'),
+  cards: document.getElementById('menuCards'),
+  status: document.getElementById('menuStatus'),
+  place: document.getElementById('menuPlace'),
+  favOnly: document.getElementById('menuFavOnly'),
+  multiPanel: document.getElementById('multiPanel'),
+  tabSingle: document.getElementById('tabSingle'),
+  tabMulti: document.getElementById('tabMulti'),
+};
+let menuTab = 'single';
+
+function menuStatus(text) { menuEls.status.textContent = text; }
+
+function openMenu() {
+  menuEls.root.hidden = false;
+  refreshPaused();
+  renderMenuCards();
+}
+
+function closeMenu() {
+  if (!track) return;               // a track must be chosen before the menu can close
+  menuEls.root.hidden = true;
+  refreshPaused();
+}
+
+function setMenuTab(tab) {
+  menuTab = tab;
+  menuEls.tabSingle.classList.toggle('active', tab === 'single');
+  menuEls.tabMulti.classList.toggle('active', tab === 'multi');
+  menuEls.multiPanel.hidden = tab !== 'multi';
+}
+
+// Every saved track, across all areas, best first. Favourites-only filters the list.
+function menuTrackList() {
+  const favOnly = menuEls.favOnly.checked;
+  const entries = [];
+  for (const [areaKey, area] of Object.entries(lib.areas)) {
+    const all = Object.values(area.loops);
+    const picked = favOnly ? all.filter(r => favs[r.key]) : pickDiverse(all);
+    for (const record of picked) entries.push({ areaKey, area, record });
+  }
+  return entries.sort((a, b) => b.record.score - a.record.score);
+}
+
+function renderMenuCards() {
+  const entries = menuTrackList();
+  menuEls.cards.innerHTML = '';
+  if (!entries.length) {
+    menuStatus('No tracks yet. Search for a place or press Random spot.');
+    return;
+  }
+  for (const entry of entries) menuEls.cards.appendChild(buildTrackCard(entry));
+}
+
+function buildTrackCard(entry) {
+  const { area, record } = entry;
+  const card = document.createElement('div');
+  card.className = 'card';
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 230;
+  canvas.height = 150;
+  drawMiniMap(canvas, record.latlng);
+
+  const title = document.createElement('div');
+  title.className = 'card-title';
+  title.textContent = `${record.length_km.toFixed(2)} km · score ${record.score.toFixed(1)}`;
+
+  const place = document.createElement('div');
+  place.className = 'card-place';
+  place.textContent = area.place;
+
+  const star = document.createElement('button');
+  star.className = 'star';
+  star.textContent = favs[record.key] ? '★' : '☆';
+  star.title = favs[record.key] ? 'Remove from favourites' : 'Save to favourites';
+  star.onclick = event => {
+    event.stopPropagation();
+    toggleFavourite(record.key);
+  };
+
+  card.append(canvas, title, place, star);
+  card.onclick = () => chooseTrack(entry);
+  return card;
+}
+
+// Draws the loop's outline, normalised to fit the canvas, with a green dot at the start.
+function drawMiniMap(canvas, latlng) {
+  const c = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height, pad = 16;
+  c.fillStyle = '#141a20';
+  c.fillRect(0, 0, W, H);
+
+  let minLa = Infinity, maxLa = -Infinity, minLo = Infinity, maxLo = -Infinity;
+  for (const [la, lo] of latlng) {
+    minLa = Math.min(minLa, la); maxLa = Math.max(maxLa, la);
+    minLo = Math.min(minLo, lo); maxLo = Math.max(maxLo, lo);
+  }
+  const midLat = (minLa + maxLa) / 2;
+  const kx = Math.cos(midLat * Math.PI / 180);          // stretch longitude to true proportions
+  const spanX = (maxLo - minLo) * kx || 1e-9;
+  const spanY = (maxLa - minLa) || 1e-9;
+  const scale = Math.min((W - 2 * pad) / spanX, (H - 2 * pad) / spanY);
+  const toX = lo => W / 2 + (lo - (minLo + maxLo) / 2) * kx * scale;
+  const toY = la => H / 2 - (la - midLat) * scale;
+
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  c.strokeStyle = '#eaeaea';
+  c.lineWidth = 3;
+  c.beginPath();
+  latlng.forEach(([la, lo], i) => i ? c.lineTo(toX(lo), toY(la)) : c.moveTo(toX(lo), toY(la)));
+  c.stroke();
+
+  const [sla, slo] = latlng[0];
+  c.fillStyle = '#4caf50';
+  c.beginPath();
+  c.arc(toX(slo), toY(sla), 5, 0, Math.PI * 2);
+  c.fill();
+}
+
+function toggleFavourite(key) {
+  if (favs[key]) delete favs[key]; else favs[key] = true;
+  saveFavs();
+  renderMenuCards();
+  updateFavBtn();
+}
+
+// Choosing a track loads it. Single player then starts the race; multiplayer stays on the
+// menu so the host can start a room with it.
+function chooseTrack(entry) {
+  showArea(entry.areaKey);
+  const idx = loops.findIndex(l => l.key === entry.record.key);
+  if (idx < 0) { menuStatus('That track is not available right now.'); return; }
+  document.getElementById('track').value = idx;
+  setTrack(loops[idx]);
+  if (menuTab === 'single') {
+    closeMenu();
+    startCountdown();
+  } else {
+    menuStatus(`Track ready: ${loops[idx].name}. Host a room, or share your code.`);
+  }
+}
+
+// ============================================================================
+// Multiplayer: browsers connect directly (WebRTC) through PeerJS's public
+// introduction service. The host relays positions between players.
+// ============================================================================
+
+const MP = {
+  peer: null,
+  isHost: false,
+  code: null,
+  conns: [],      // open connections (the host has one per guest, guests have one to the host)
+  players: {},    // latest state of every other player, by peer id
+};
+const MP_PREFIX = 'road-racer-';
+const MP_SEND_MS = 100;                 // positions are sent 10 times a second
+const MP_STALE_MS = 4000;               // players not heard from for this long are removed
+const PLAYER_COLOURS = [0x3fa9f5, 0xf5a623, 0x7ed321, 0xbd10e0, 0x50e3c2, 0xf8e71c];
+
+function randomRoomCode() {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';   // no look-alike characters (I, O, 0, 1)
+  let code = '';
+  for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  return code;
+}
+
+function multiplayerAvailable() {
+  if (typeof Peer !== 'undefined') return true;
+  menuStatus('Multiplayer needs the network library, which did not load. Check your internet connection.');
+  return false;
+}
+
+function hostRoom() {
+  if (!track) { menuStatus('Choose a track first.'); return; }
+  if (!multiplayerAvailable()) return;
+  leaveRoom();
+  MP.isHost = true;
+  MP.code = randomRoomCode();
+  MP.peer = new Peer(MP_PREFIX + MP.code);
+  MP.peer.on('open', () => menuStatus(`Hosting room ${MP.code}. Share this code with your friends.`));
+  MP.peer.on('connection', conn => addConnection(conn));
+  MP.peer.on('error', err => menuStatus(`Multiplayer error: ${err.type}`));
+}
+
+function joinRoom(code) {
+  if (!multiplayerAvailable()) return;
+  leaveRoom();
+  MP.isHost = false;
+  MP.code = code.trim().toUpperCase();
+  if (!MP.code) { menuStatus('Enter a room code first.'); return; }
+  MP.peer = new Peer();
+  MP.peer.on('open', () => {
+    addConnection(MP.peer.connect(MP_PREFIX + MP.code, { reliable: true }));
+    menuStatus(`Joining room ${MP.code}…`);
+  });
+  MP.peer.on('error', err => menuStatus(`Could not join room ${MP.code}: ${err.type}`));
+}
+
+function leaveRoom() {
+  for (const conn of MP.conns) conn.close();
+  MP.conns = [];
+  if (MP.peer) MP.peer.destroy();
+  MP.peer = null;
+  MP.players = {};
+  if (MP.code) menuStatus('Left the room.');
+  MP.code = null;
+}
+
+function addConnection(conn) {
+  MP.conns.push(conn);
+  conn.on('open', () => {
+    // The host sends the track, so every player races the same loop.
+    if (MP.isHost && track && track.record) conn.send({ type: 'track', record: track.record });
+    if (MP.isHost) menuStatus(`Room ${MP.code}: ${MP.conns.length} player(s) connected.`);
+  });
+  conn.on('data', message => handleMessage(message, conn));
+  conn.on('close', () => {
+    MP.conns = MP.conns.filter(c => c !== conn);
+    delete MP.players[conn.peer];
+    if (MP.isHost) menuStatus(`Room ${MP.code}: ${MP.conns.length} player(s) connected.`);
+  });
+}
+
+function handleMessage(message, fromConn) {
+  if (message.type === 'track' && !MP.isHost) {
+    setTrack(message.record);
+    MP.players = {};
+    closeMenu();
+  } else if (message.type === 'start' && !MP.isHost) {
+    if (!menuEls.root.hidden) closeMenu();
+    startCountdown();
+  } else if (message.type === 'state') {
+    MP.players[message.id] = { ...message, seen: performance.now() };
+    if (MP.isHost) {
+      // The host passes each player's position on to everyone else.
+      for (const conn of MP.conns) if (conn !== fromConn && conn.open) conn.send(message);
+    }
+  }
+}
+
+// Send this player's car position to everyone in the room, 10 times a second.
+setInterval(() => {
+  if (!MP.peer || !track || paused || !car) return;
+  const message = { type: 'state', id: MP.peer.id, x: car.x, y: car.y, h: car.h, v: car.v };
+  for (const conn of MP.conns) if (conn.open) conn.send(message);
+}, MP_SEND_MS);
+
+// Other players' cars, drawn in the 3D view and smoothed between updates.
+const remoteCars = {};
+
+function playerColour(id) {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  return PLAYER_COLOURS[hash % PLAYER_COLOURS.length];
+}
+
+function updateRemoteCars() {
+  if (!scene) return;
+  const now = performance.now();
+  for (const id in MP.players) {
+    const p = MP.players[id];
+    if (now - p.seen > MP_STALE_MS) continue;
+    let mesh = remoteCars[id];
+    if (!mesh) {
+      mesh = buildCar(playerColour(id), 1);
+      mesh.position.set(p.x, 0.35, -p.y);
+      scene.add(mesh);
+      remoteCars[id] = mesh;
+    }
+    // Ease towards the latest reported position and heading.
+    mesh.position.x += (p.x - mesh.position.x) * 0.25;
+    mesh.position.z += (-p.y - mesh.position.z) * 0.25;
+    const targetRot = p.h - Math.PI / 2;
+    let dRot = targetRot - mesh.rotation.y;
+    dRot = Math.atan2(Math.sin(dRot), Math.cos(dRot));
+    mesh.rotation.y += dRot * 0.25;
+  }
+  for (const id in remoteCars) {
+    const stale = !MP.players[id] || now - MP.players[id].seen > MP_STALE_MS;
+    if (stale) {
+      scene.remove(remoteCars[id]);
+      delete remoteCars[id];
+    }
+  }
+}
+
+// ============================================================================
+// Race start: a traffic-light countdown, 3, 2, 1, GO
+// ============================================================================
+
+const COUNTDOWN_MS = 3000;          // the race starts when the countdown ends
+const GO_VISIBLE_MS = 800;          // how long the GO light stays up
+let countdownStart = null;          // when the countdown began, or null when it is not running
+let countdownTimer = null;
+
+// The game is paused while the menu is open or the countdown runs.
+function refreshPaused() {
+  paused = !menuEls.root.hidden || countdownStart !== null;
+}
+
+function startCountdown() {
+  if (!track) return;
+  reset();                          // everyone starts from the grid
+  countdownStart = performance.now();
+  refreshPaused();
+  setLights(-1);
+  document.getElementById('startLabel').textContent = '';
+  document.getElementById('startLights').hidden = false;
+  if (!countdownTimer) countdownTimer = setInterval(updateCountdown, 50);
+}
+
+// Lamps light up in order: red, then amber, then green. stage -1 means all off.
+function setLights(stage) {
+  document.querySelectorAll('#startLights .lamp').forEach((lamp, i) => {
+    lamp.classList.toggle('on', i <= stage);
+  });
+}
+
+function updateCountdown() {
+  if (countdownStart === null) return;
+  const elapsed = performance.now() - countdownStart;
+  const label = document.getElementById('startLabel');
+
+  if (elapsed < COUNTDOWN_MS) {
+    const stage = Math.floor(elapsed / 1000);     // 0, 1 or 2
+    setLights(stage);
+    label.textContent = ['3', '2', '1'][stage];
+    return;
+  }
+
+  // GO: the race begins.
+  countdownStart = null;
+  refreshPaused();
+  setLights(2);
+  label.textContent = 'GO!';
+  setTimeout(() => {
+    if (countdownStart === null) document.getElementById('startLights').hidden = true;
+  }, GO_VISIBLE_MS);
+}
+
+function hostStart() {
+  if (!track) { menuStatus('Choose a track first.'); return; }
+  if (!MP.isHost) { menuStatus('Host a room first, then start the race.'); return; }
+  for (const conn of MP.conns) if (conn.open) conn.send({ type: 'start' });
+  closeMenu();
+  startCountdown();
+}
+
+// ============================================================================
+// Wiring
+// ============================================================================
+
+function hideTrackRow(id) {
+  document.getElementById(id).closest('div').hidden = true;
+}
+
+// The menu replaces the old track dropdown and search rows in the in-game panel.
+['place', 'area', 'track', 'favOnly'].forEach(hideTrackRow);
+document.getElementById('status').hidden = true;
+
+document.getElementById('menuSearch').onclick = async () => {
+  document.getElementById('place').value = menuEls.place.value;
+  await runSearch();
+  renderMenuCards();
+};
+document.getElementById('menuPlace').onkeydown = e => {
+  if (e.key === 'Enter') document.getElementById('menuSearch').click();
+};
+document.getElementById('menuRandom').onclick = () => runRandom();
+menuEls.favOnly.onchange = () => renderMenuCards();
+
+document.getElementById('tabSingle').onclick = () => setMenuTab('single');
+document.getElementById('tabMulti').onclick = () => setMenuTab('multi');
+document.getElementById('menuClose').onclick = closeMenu;
+document.getElementById('openMenu').onclick = openMenu;
+
+document.getElementById('mpHost').onclick = hostRoom;
+document.getElementById('mpJoin').onclick = () => joinRoom(document.getElementById('mpCode').value);
+document.getElementById('mpLeave').onclick = leaveRoom;
+document.getElementById('mpStart').onclick = hostStart;
+
+addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (menuEls.root.hidden) openMenu(); else closeMenu();
+  }
+});
+
+setMenuTab('single');
+openMenu();
+</script>
+</body></html>
