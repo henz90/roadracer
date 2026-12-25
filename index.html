@@ -103,6 +103,7 @@
     <input id="menuPlace" placeholder="Postal code or address, e.g. H9A 3B2, Canada">
     <button id="menuSearch">Search</button>
     <button id="menuRandom">Random spot</button>
+    <button id="menuClear">Clear non-favourites</button>
     <label><input type="checkbox" id="menuFavOnly"> Favourites only</label>
   </section>
   <section id="multiPanel" class="multi-panel" hidden>
@@ -1352,8 +1353,19 @@ function buildingHeight(tags) {
   return 8;
 }
 
-async function fetchBuildings(lat, lon) {
-  const q = `[out:json][timeout:60];(way(around:${GEN.RADIUS_M},${lat},${lon})["building"];);out geom;`;
+// The latitude/longitude box around the current track, with a margin.
+function trackBoundsLatLng() {
+  const b = track.bounds, margin = 60;
+  return {
+    south: track.lat0 + (b.minY - margin) / track.ky,
+    north: track.lat0 + (b.maxY + margin) / track.ky,
+    west: track.lon0 + (b.minX - margin) / track.kx,
+    east: track.lon0 + (b.maxX + margin) / track.kx,
+  };
+}
+
+async function fetchBuildings(box) {
+  const q = `[out:json][timeout:60];(way["building"](${box.south},${box.west},${box.north},${box.east}););out geom;`;
   for (const ep of GEN.OVERPASS) {
     try {
       const r = await fetch(ep, {
@@ -1384,18 +1396,21 @@ function clearBuildings() {
 }
 
 async function rebuildBuildings() {
-  const key = track.key, areaKey = currentArea;
+  const key = track.key;
   buildingsFor = key;
   clearBuildings();
-  if (!areaKey || !lib.areas[areaKey]) return;
-  if (!buildingCache[areaKey]) {
-    const area = lib.areas[areaKey];
-    const list = await fetchBuildings(area.lat, area.lon);
-    if (!list) return;                  // could not fetch: no buildings, try again next time
-    buildingCache[areaKey] = list;
+  if (!buildingCache[key]) {
+    setStatus('Loading buildings…');
+    const list = await fetchBuildings(trackBoundsLatLng());
+    if (!track || track.key !== key) return;          // the track changed while loading
+    if (!list) {
+      setStatus('Buildings could not be loaded right now (the map servers are busy).');
+      return;
+    }
+    buildingCache[key] = list;
   }
-  if (!track || track.key !== key || !scene) return;   // the track changed while loading
-  buildBuildingMeshes(buildingCache[areaKey]);
+  if (!track || track.key !== key || !scene) return;  // the track changed while loading
+  buildBuildingMeshes(buildingCache[key]);
 }
 
 // A spatial grid of the track, so checks against the shoulder stay fast.
@@ -1715,7 +1730,7 @@ requestAnimationFrame(frame);
 // loops are built from two different routes between two points, then each loop is scored.
 const GEN = {
   RADIUS_M: 2500, MIN_LEN: 1500, MAX_LEN: 4000, SEEDS: 200, TOP_N: 12,
-  DIVERSITY: 0.3, TARGET_RIGHT: 0.575, RULES: 5, MAX_PER_AREA: 150,
+  DIVERSITY: 0.15, MIN_SPACING_M: 400, TARGET_RIGHT: 0.575, RULES: 5, MAX_PER_AREA: 150,
   NOMINATIM: 'https://nominatim.openstreetmap.org/search',
   OVERPASS: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'],
   HWY: 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link',
@@ -2031,7 +2046,21 @@ function makeRecord(G, c) {
   };
 }
 
-// Highest score first, skipping loops that overlap a chosen one too much.
+// Average position of a track, as [lat, lon].
+function centreOf(record) {
+  let la = 0, lo = 0;
+  for (const [a, b] of record.latlng) { la += a; lo += b; }
+  return [la / record.latlng.length, lo / record.latlng.length];
+}
+
+// Approximate distance between two [lat, lon] points, in metres.
+function metresBetween([la1, lo1], [la2, lo2]) {
+  const dy = (la2 - la1) * 110540;
+  const dx = (lo2 - lo1) * 111320 * Math.cos(((la1 + la2) / 2) * Math.PI / 180);
+  return Math.hypot(dx, dy);
+}
+
+// Highest score first, skipping loops that overlap a chosen one or sit too close to it.
 function pickDiverse(records) {
   const chosen = [], sets = [];
   for (const r of [...records].sort((a, b) => b.score - a.score)) {
@@ -2042,7 +2071,7 @@ function pickDiverse(records) {
       const uni = s.size + c.size - inter;
       return uni === 0 || inter / uni <= GEN.DIVERSITY;
     });
-    if (ok) {
+    if (ok && chosen.every(c => metresBetween(centreOf(c), centreOf(r)) >= GEN.MIN_SPACING_M)) {
       chosen.push(r);
       sets.push(s);
       if (chosen.length === GEN.TOP_N) break;
@@ -2358,6 +2387,22 @@ function drawMiniMap(canvas, latlng) {
   c.fill();
 }
 
+// Remove every saved track that is not a favourite. Areas left empty are removed too.
+function clearNonFavourites() {
+  if (!confirm('Remove all saved tracks except your favourites? This cannot be undone.')) return;
+  let kept = 0;
+  for (const [areaKey, area] of Object.entries(lib.areas)) {
+    area.loops = Object.fromEntries(Object.entries(area.loops).filter(([key]) => favs[key]));
+    const count = Object.keys(area.loops).length;
+    kept += count;
+    if (count === 0) delete lib.areas[areaKey];
+  }
+  if (lib.last && !lib.areas[lib.last]) lib.last = null;
+  saveLib();
+  renderMenuCards();
+  menuStatus(`Removed every track except favourites. ${kept} kept.`);
+}
+
 function toggleFavourite(key) {
   if (favs[key]) delete favs[key]; else favs[key] = true;
   saveFavs();
@@ -2449,11 +2494,15 @@ function leaveRoom() {
 
 function addConnection(conn) {
   MP.conns.push(conn);
-  conn.on('open', () => {
+  const onReady = () => {
     // The host sends the track, so every player races the same loop.
     if (MP.isHost && track && track.record) conn.send({ type: 'track', record: track.record });
     if (MP.isHost) menuStatus(`Room ${MP.code}: ${MP.conns.length} player(s) connected.`);
-  });
+  };
+  // A connection can already be open by the time we hear about it, and then 'open' never fires.
+  if (conn.open) onReady();
+  else conn.on('open', onReady);
+  conn.on('error', err => menuStatus(`Connection problem: ${err.type || err.message || err}`));
   conn.on('data', message => handleMessage(message, conn));
   conn.on('close', () => {
     MP.conns = MP.conns.filter(c => c !== conn);
@@ -2582,7 +2631,11 @@ function updateCountdown() {
 function hostStart() {
   if (!track) { menuStatus('Choose a track first.'); return; }
   if (!MP.isHost) { menuStatus('Host a room first, then start the race.'); return; }
-  for (const conn of MP.conns) if (conn.open) conn.send({ type: 'start' });
+  for (const conn of MP.conns) {
+    if (!conn.open) continue;
+    conn.send({ type: 'track', record: track.record });
+    conn.send({ type: 'start' });
+  }
   closeMenu();
   startCountdown();
 }
@@ -2608,6 +2661,7 @@ document.getElementById('menuPlace').onkeydown = e => {
   if (e.key === 'Enter') document.getElementById('menuSearch').click();
 };
 document.getElementById('menuRandom').onclick = () => runRandom();
+document.getElementById('menuClear').onclick = clearNonFavourites;
 menuEls.favOnly.onchange = () => renderMenuCards();
 
 document.getElementById('tabSingle').onclick = () => setMenuTab('single');
