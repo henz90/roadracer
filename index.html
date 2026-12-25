@@ -28,10 +28,14 @@
   .menu-bar input, .multi-panel input { padding: 8px 10px; font-size: 14px; width: 300px; border-radius: 6px; border: 1px solid #3a4652; background: #1a2129; color: #eee; }
   .menu-bar button, .multi-panel button { padding: 8px 14px; font-size: 14px; border: none; border-radius: 6px; cursor: pointer; background: #26313b; color: #eee; }
   .menu-status { min-height: 20px; margin-top: 14px; font-size: 14px; color: #bcd; }
+  .place-picker { margin-top: 14px; padding: 12px; border-radius: 10px; background: #1b232b; max-width: 640px; }
+  .picker-title { margin-bottom: 8px; font-weight: bold; }
+  .picker-option { display: block; width: 100%; margin: 4px 0; padding: 8px 12px; text-align: left; border: none; border-radius: 6px; background: #26313b; color: #eee; cursor: pointer; font-size: 14px; }
+  .picker-option:hover { background: #33414d; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
-  .card { position: relative; overflow: hidden; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
+  .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
   .card:hover { border-color: #4ab3ff; }
-  .card canvas { display: block; width: 100%; height: auto; aspect-ratio: 230 / 150; border-radius: 6px; }
+  .card canvas { display: block; width: 100%; height: 150px; border-radius: 6px; }
   .card-title { margin-top: 10px; font-weight: bold; font-size: 15px; }
   .card-place { margin-top: 2px; font-size: 12px; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card .star { position: absolute; top: 16px; right: 16px; width: 34px; height: 34px; border: none; border-radius: 50%;
@@ -89,6 +93,7 @@
     <div class="keyrow"><span>Steer right</span><button data-action="right"></button></div>
     <div class="keyrow"><span>Restart</span><button data-action="restart"></button></div>
     <div><button id="resetSettings">Reset settings</button></div>
+    <div><button id="clearData">Clear all saved data</button></div>
 </div>
 <div id="menu" hidden>
   <header class="menu-head">
@@ -100,7 +105,7 @@
     <button id="menuClose" class="close" title="Close menu">×</button>
   </header>
   <section class="menu-bar">
-    <input id="menuPlace" placeholder="Postal code or address, e.g. H9A 3B2, Canada">
+    <input id="menuPlace" placeholder="Postal code or address, e.g. SW1A 1AA, UK">
     <button id="menuSearch">Search</button>
     <button id="menuRandom">Random spot</button>
     <button id="menuClear">Clear non-favourites</button>
@@ -123,6 +128,7 @@
     <button id="mpLeave">Leave room</button>
   </section>
   <div id="menuStatus" class="menu-status"></div>
+  <div id="placePicker" class="place-picker" hidden></div>
   <div id="menuCards" class="cards"></div>
 </div>
 <div id="streetSign">Unnamed road</div>
@@ -208,6 +214,8 @@ let waitingAction = null;          // set while the player is choosing a new key
 let prevRestart = false;
 addEventListener('keydown', e => {
   initAudio();
+  // While the player is typing into a box, keys belong to the box, not the car.
+  if (e.target.matches('input, select, textarea')) return;
   if (waitingAction) {
     settings.keys[waitingAction] = [e.code];
     saveSettings();
@@ -233,11 +241,16 @@ addEventListener('gamepaddisconnected', () => { document.getElementById('pad').t
 
 // Reads keyboard and controller together. The stick is shaped with a deadzone and a curve,
 // so small movements are precise and full lock is still available.
-function readInput() {
+let keyboardSteerLevel = 0;   // how far the keyboard has turned the wheel, from -1 to 1
+
+function readInput(dt) {
   const pad = getPad();
   let throttle = keyDown('up') ? 1 : 0;
   let brake = keyDown('down') ? 1 : 0;
-  const keySteer = (keyDown('left') ? 1 : 0) - (keyDown('right') ? 1 : 0);
+  const keyTarget = (keyDown('left') ? 1 : 0) - (keyDown('right') ? 1 : 0);
+  const keyRate = keyTarget === 0 ? 8 : 2.5;   // turns in slowly, returns quickly
+  keyboardSteerLevel += (keyTarget - keyboardSteerLevel) * Math.min(1, keyRate * dt);
+  const keySteer = keyboardSteerLevel;
   let stickSteer = 0, restartPad = false;
   if (pad) {
     const rt = pad.buttons[7] ? pad.buttons[7].value : 0;
@@ -528,6 +541,25 @@ function nearestOn(x, y, sRef) {
 //  - Walls bounce the car back, keep its momentum along the wall, and turn it to follow.
 //  - Scraping along a wall costs speed, so a wall is never a free ride.
 
+// Engine push at a given speed: strongest from a standstill, fading towards the cap.
+// The speed slider adds extra push only at high speed, so pull-away is unchanged.
+function enginePush(u, cap, boost) {
+  const x = Math.max(0, Math.min(1, u / cap));
+  return 18 * (1 - x) * (1 + (boost - 1) * x);
+}
+
+// The speed the car settles at with the throttle held down, found by bisection.
+function terminalSpeed(cap, boost) {
+  const netAccel = u => enginePush(u, cap, boost) - 3.0 * Math.tanh(u / 0.5) - 0.003 * u * u;
+  if (netAccel(cap) > 0) return cap;
+  let lo = 0, hi = cap;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (netAccel(mid) > 0) lo = mid; else hi = mid;
+  }
+  return lo;
+}
+
 function steerLock(u) {
   return 0.7 * (1 - 0.25 * Math.min(1, Math.abs(u) / 45));
 }
@@ -539,7 +571,7 @@ let frameImpactX = 0, frameImpactY = 0;   // where on the track the car hit the 
 let wallCooldown = 0;                     // stops one impact repeating on every frame
 
 function update(dt) {
-  const inp = readInput();
+  const inp = readInput(dt);
   const here = nearestOn(car.x, car.y, car.s);
   const onRoad = here.d <= HALF_WIDTH;
   const onShoulder = !onRoad && here.d <= WALL;
@@ -558,7 +590,7 @@ function update(dt) {
 
   // Engine: strong at low speed, fading to nothing at top speed. Brakes. Friction.
   let a = 0;
-  a += 18 * inp.throttle * (onRoad ? 1 : 0.7) * Math.max(0, 1 - Math.max(0, u) / maxFwd);
+  a += enginePush(Math.max(0, u), maxFwd, boost) * inp.throttle * (onRoad ? 1 : 0.7);
   if (inp.brake > 0.05) a += (u > 1 ? -25 : -8) * inp.brake;
   a -= (onRoad ? 3.0 : 6.0) * Math.tanh(u / 0.5);   // rolling resistance: slows you with no input
   a -= 0.003 * u * Math.abs(u);                      // air drag
@@ -1038,7 +1070,7 @@ function drawMinimap(W, H) {
 
 function drawSpeedometer(W, H) {
   const speedKmh = Math.hypot(car.vx, car.vy) * 3.6;
-  const maxKmh = (60 * settings.boost) * 3.6;          // top speed on the road
+  const maxKmh = terminalSpeed(60 * settings.boost, settings.boost) * 3.6;   // flat-out speed on the road
   const frac = Math.min(1, speedKmh / maxKmh);
   const cx = 95, cy = H - 115, r = 62;
   // Dark backing disc, so the gauge stays readable over any map colour
@@ -1052,7 +1084,7 @@ function drawSpeedometer(W, H) {
   ctx.lineWidth = 10;
   ctx.strokeStyle = 'rgba(255,255,255,0.2)';
   ctx.beginPath(); ctx.arc(cx, cy, r, a0, a1); ctx.stroke();
-  ctx.strokeStyle = frac > 0.85 ? '#e33' : '#4caf50';
+  ctx.strokeStyle = frac > 0.9 ? '#e33' : '#4caf50';
   ctx.beginPath(); ctx.arc(cx, cy, r, a0, a0 + (a1 - a0) * frac); ctx.stroke();
   const ang = a0 + (a1 - a0) * frac;
   ctx.strokeStyle = '#fff';
@@ -1401,7 +1433,7 @@ async function fetchBuildingsOnce(box) {
         .filter(w => w.geometry && w.geometry.length > 3)
         .map(w => ({
           h: buildingHeight(w.tags || {}),
-          ring: w.geometry.slice(0, -1).map(p => [p.lat, p.lon]),
+          ring: w.geometry.slice(0, -1).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]),
         }));
     } catch (e) { /* try the next server */ }
   }
@@ -1417,10 +1449,29 @@ function clearBuildings() {
   buildingItems = [];
 }
 
+const BUILDING_STORE_PREFIX = 'racer_buildings_';
+
+function loadStoredBuildings(key) {
+  try {
+    return JSON.parse(localStorage.getItem(BUILDING_STORE_PREFIX + key)) || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function storeBuildings(key, list) {
+  try {
+    localStorage.setItem(BUILDING_STORE_PREFIX + key, JSON.stringify(list));
+  } catch (e) {
+    // Storage is full: the buildings still work for this session.
+  }
+}
+
 async function rebuildBuildings() {
   const key = track.key;
   buildingsFor = key;
   clearBuildings();
+  if (!buildingCache[key]) buildingCache[key] = loadStoredBuildings(key) || undefined;
   if (!buildingCache[key]) {
     setStatus('Loading buildings…');
     const list = await fetchBuildings(trackBoundsLatLng());
@@ -1430,6 +1481,7 @@ async function rebuildBuildings() {
       return;
     }
     buildingCache[key] = list;
+    storeBuildings(key, list);
   }
   if (!track || track.key !== key || !scene) return;  // the track changed while loading
   buildBuildingMeshes(buildingCache[key]);
@@ -1783,21 +1835,20 @@ async function geocodeOnce(q) {
   }
   if (!r.ok) throw new Error('The place-name service did not respond. Try again in a moment.');
   const hits = await r.json();
-  if (!hits.length) return null;
-  return { lat: +hits[0].lat, lon: +hits[0].lon, name: hits[0].display_name };
+  return hits.map(h => ({ lat: +h.lat, lon: +h.lon, name: h.display_name }));
 }
 
 async function geocode(q) {
   const variants = [q];
   // A Canadian postal code on its own is often not found, so add the country.
-  // Accepts H9A 3B2, h9a3b2, or H9A-3B2.
+  // Canadian postal codes, with or without spaces or dashes, in any case (e.g. A1A 1A1).
   const pc = q.replace(/[\s-]/g, '').toUpperCase();
   if (/^[A-Z]\d[A-Z]\d[A-Z]\d$/.test(pc)) variants.unshift(pc.slice(0, 3) + ' ' + pc.slice(3) + ', Canada');
   for (const v of variants) {
-    const hit = await geocodeOnce(v);
-    if (hit) return hit;
+    const matches = await geocodeOnce(v);
+    if (matches.length) return matches;
   }
-  return null;
+  return [];
 }
 
 // ---------- Roads from OpenStreetMap ----------
@@ -2145,12 +2196,17 @@ async function runSearch(presetPlace) {
   btn.disabled = true;
   try {
     setStatus('Finding the place…');
-    const place = presetPlace || await geocode(q);
-    if (!place) {
-      setStatus('Could not find that place. Try a street address with the city, e.g. "206 Rue Hebert, Dollard-des-Ormeaux, Quebec, Canada", or a postal code with the country, e.g. "H9A 3B2, Canada".');
+    const candidates = presetPlace ? [presetPlace] : await geocode(q);
+    if (candidates.length > 1) {
+      showPlacePicker(candidates);
+      setStatus('Choose the right place from the list.');
       return;
     }
-    if (!presetPlace && !confirm(`Search for tracks around:\n\n${place.name}\n\nContinue?`)) { setStatus('Search cancelled.'); return; }
+    const place = candidates[0];
+    if (!place) {
+      setStatus('Could not find that place. Try a street address with the city, e.g. "1600 Pennsylvania Avenue NW, Washington, USA", or a postal code with the country, e.g. "SW1A 1AA, UK".');
+      return;
+    }
 
     const key = `${place.lat.toFixed(3)},${place.lon.toFixed(3)}`;
     let area = lib.areas[key];
@@ -2298,6 +2354,27 @@ const menuEls = {
   tabMulti: document.getElementById('tabMulti'),
 };
 let menuTab = 'single';
+
+// Shows the places a search matched, so the player picks the right one.
+function showPlacePicker(places) {
+  const box = document.getElementById('placePicker');
+  box.innerHTML = '';
+  const title = document.createElement('div');
+  title.className = 'picker-title';
+  title.textContent = 'Which place did you mean?';
+  box.appendChild(title);
+  for (const place of places) {
+    const option = document.createElement('button');
+    option.className = 'picker-option';
+    option.textContent = place.name;
+    option.onclick = () => {
+      box.hidden = true;
+      runSearch(place);
+    };
+    box.appendChild(option);
+  }
+  box.hidden = false;
+}
 
 function menuStatus(text) { menuEls.status.textContent = text; }
 
@@ -2703,6 +2780,18 @@ document.getElementById('mpHost').onclick = hostRoom;
 document.getElementById('mpJoin').onclick = () => joinRoom(document.getElementById('mpCode').value);
 document.getElementById('mpLeave').onclick = leaveRoom;
 document.getElementById('mpStart').onclick = hostStart;
+
+// Removes everything the game has saved in this browser. Nothing is kept on any server.
+document.getElementById('clearData').onclick = () => {
+  if (!confirm('Delete all saved searches, favourites, best times, ghosts and settings from this browser?')) return;
+  const keys = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith('racer_')) keys.push(key);
+  }
+  keys.forEach(key => localStorage.removeItem(key));
+  location.reload();
+};
 
 addEventListener('keydown', e => {
   if (e.key === 'Escape') {
