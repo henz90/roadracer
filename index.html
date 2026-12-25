@@ -32,6 +32,16 @@
   .picker-title { margin-bottom: 8px; font-weight: bold; }
   .picker-option { display: block; width: 100%; margin: 4px 0; padding: 8px 12px; text-align: left; border: none; border-radius: 6px; background: #26313b; color: #eee; cursor: pointer; font-size: 14px; }
   .picker-option:hover { background: #33414d; }
+  #garage { position: fixed; inset: 0; z-index: 10; overflow: auto; box-sizing: border-box; padding: 24px 32px;
+            background: rgba(14, 18, 22, 0.97); color: #eee; font-family: sans-serif; }
+  .garage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-top: 18px; }
+  .garage-card { background: #1b232b; border-radius: 10px; padding: 16px; }
+  .garage-card h2 { margin: 0 0 10px; font-size: 18px; }
+  .garage-card label { display: block; margin: 10px 0; }
+  .garage-card input[type=range] { width: 100%; }
+  .garage-card button { padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: #26313b; color: #eee; }
+  .tuning-row { margin: 12px 0; }
+  .tuning-row .hint { display: block; font-size: 12px; opacity: 0.7; margin-top: 2px; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
   .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
   .card:hover { border-color: #4ab3ff; }
@@ -101,6 +111,7 @@
     <nav class="tabs">
       <button id="tabSingle" class="tab active">Single player</button>
       <button id="tabMulti" class="tab">Multiplayer</button>
+      <button id="tabGarage" class="tab">Garage</button>
     </nav>
     <button id="menuClose" class="close" title="Close menu">×</button>
   </header>
@@ -130,6 +141,28 @@
   <div id="menuStatus" class="menu-status"></div>
   <div id="placePicker" class="place-picker" hidden></div>
   <div id="menuCards" class="cards"></div>
+</div>
+<div id="garage" hidden>
+  <header class="menu-head">
+    <h1>Garage</h1>
+    <button id="garageBack" class="tab">Back to menu</button>
+  </header>
+  <section class="garage-grid">
+    <div class="garage-card">
+      <h2>Paint</h2>
+      <label>Body colour <input type="color" id="gPaint"></label>
+      <label><input type="checkbox" id="gStripeOn"> Roof stripe</label>
+      <label>Stripe colour <input type="color" id="gStripe"></label>
+    </div>
+    <div class="garage-card">
+      <h2>Tuning</h2>
+      <div id="gTuning"></div>
+    </div>
+    <div class="garage-card">
+      <h2>Reset</h2>
+      <button id="gReset">Reset to standard</button>
+    </div>
+  </section>
 </div>
 <div id="streetSign">Unnamed road</div>
 <div id="startLights" hidden>
@@ -297,6 +330,28 @@ let car = null;      // the car's position, speed and state
 let running = false, clock = 0, lapStart = 0, laps = 0, lastLap = null, bestLap = null;
 let bestKey = null;  // localStorage key for this track's best time
 let paused = true;   // true while the menu is open
+
+// The garage: paint, and tuning multipliers (1 = standard). Saved between sessions.
+const GARAGE_DEFAULTS = {
+  paint: '#e33333', stripe: null, stripeColour: '#ffffff',
+  engine: 1, topSpeed: 1, brakes: 1, aero: 1, steerLock: 1, steerResponse: 1, grip: 1,
+};
+function loadGarage() {
+  try {
+    return { ...GARAGE_DEFAULTS, ...(JSON.parse(localStorage.getItem('racer_garage')) || {}) };
+  } catch (e) {
+    return { ...GARAGE_DEFAULTS };
+  }
+}
+let garage = loadGarage();
+
+// Paint as numbers for the 3D materials.
+function paintColours() {
+  return {
+    body: parseInt(garage.paint.slice(1), 16),
+    stripe: garage.stripe ? parseInt(garage.stripe.slice(1), 16) : null,
+  };
+}
 
 // Third-person (3D) is used only when chosen, the 3D library loaded, and WebGL works.
 function use3D() {
@@ -550,7 +605,7 @@ function enginePush(u, cap, boost) {
 
 // The speed the car settles at with the throttle held down, found by bisection.
 function terminalSpeed(cap, boost) {
-  const netAccel = u => enginePush(u, cap, boost) - 3.0 * Math.tanh(u / 0.5) - 0.003 * u * u;
+  const netAccel = u => enginePush(u, cap, boost) * garage.engine - 3.0 * Math.tanh(u / 0.5) - 0.003 * garage.aero * u * u;
   if (netAccel(cap) > 0) return cap;
   let lo = 0, hi = cap;
   for (let i = 0; i < 40; i++) {
@@ -578,10 +633,10 @@ function update(dt) {
   const P = DRIVE;
   const boost = settings.boost;
 
-  const maxFwd = (onRoad ? 60 : 30) * boost;   // top speed scales with the slider
+  const maxFwd = (onRoad ? 60 : 30) * boost * garage.topSpeed;   // top speed scales with the slider
   const maxRev = onRoad ? 10 : 6;
-  const grip = (onRoad ? 12 : 4) * P.grip;     // how quickly sideways slide is recovered
-  const gMax = (onRoad ? G_ROAD : G_SHOULDER) * P.grip;
+  const grip = (onRoad ? 12 : 4) * P.grip * garage.grip;     // how quickly sideways slide is recovered
+  const gMax = (onRoad ? G_ROAD : G_SHOULDER) * P.grip * garage.grip;
 
   // Speed along and across the car, from the current heading and velocity.
   let fx = Math.cos(car.h), fy = Math.sin(car.h);
@@ -590,16 +645,16 @@ function update(dt) {
 
   // Engine: strong at low speed, fading to nothing at top speed. Brakes. Friction.
   let a = 0;
-  a += enginePush(Math.max(0, u), maxFwd, boost) * inp.throttle * (onRoad ? 1 : 0.7);
-  if (inp.brake > 0.05) a += (u > 1 ? -25 : -8) * inp.brake;
+  a += enginePush(Math.max(0, u), maxFwd, boost) * garage.engine * inp.throttle * (onRoad ? 1 : 0.7);
+  if (inp.brake > 0.05) a += (u > 1 ? -25 * garage.brakes : -8) * inp.brake;
   a -= (onRoad ? 3.0 : 6.0) * Math.tanh(u / 0.5);   // rolling resistance: slows you with no input
-  a -= 0.003 * u * Math.abs(u);                      // air drag
+  a -= 0.003 * garage.aero * u * Math.abs(u);                      // air drag
   u += a * dt;
   if (u > maxFwd) u = Math.max(maxFwd, u - 30 * dt);
   if (u < -maxRev) u = Math.min(-maxRev, u + 8 * dt);
 
   // Steering: smoothed, with lock that depends on speed and the chosen preset.
-  car.steer += (inp.steer * steerLock(u) * P.lock - car.steer) * Math.min(1, 5 * dt);
+  car.steer += (inp.steer * steerLock(u) * P.lock * garage.steerLock - car.steer) * Math.min(1, 5 * garage.steerResponse * dt);
 
   // Turning rate from the steering, limited by grip. Past the grip limit the car turns less
   // than the wheels ask for, so it pushes wide instead of snapping round.
@@ -1068,9 +1123,17 @@ function drawMinimap(W, H) {
 
 // ---------- Speedometer, speed lines, sparks, track preview (2D overlay) ----------
 
+// Colour for a position on the speedometer, 0 (low) to 1 (top speed).
+function gaugeColour(f) {
+  const green = [52, 208, 88], amber = [255, 200, 40], red = [230, 50, 40];
+  const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  const c = f < 0.6 ? mix(green, amber, f / 0.6) : mix(amber, red, (f - 0.6) / 0.4);
+  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+}
+
 function drawSpeedometer(W, H) {
   const speedKmh = Math.hypot(car.vx, car.vy) * 3.6;
-  const maxKmh = terminalSpeed(60 * settings.boost, settings.boost) * 3.6;   // flat-out speed on the road
+  const maxKmh = terminalSpeed(60 * settings.boost * garage.topSpeed, settings.boost) * 3.6;   // flat-out speed on the road
   const frac = Math.min(1, speedKmh / maxKmh);
   const cx = 95, cy = H - 115, r = 62;
   // Dark backing disc, so the gauge stays readable over any map colour
@@ -1084,8 +1147,15 @@ function drawSpeedometer(W, H) {
   ctx.lineWidth = 10;
   ctx.strokeStyle = 'rgba(255,255,255,0.2)';
   ctx.beginPath(); ctx.arc(cx, cy, r, a0, a1); ctx.stroke();
-  ctx.strokeStyle = frac > 0.9 ? '#e33' : '#4caf50';
-  ctx.beginPath(); ctx.arc(cx, cy, r, a0, a0 + (a1 - a0) * frac); ctx.stroke();
+  // Green through amber to red, drawn in small steps so the colour follows the arc.
+  const steps = 40;
+  for (let i = 0; i < steps * frac; i++) {
+    const f0 = i / steps, f1 = Math.min((i + 1) / steps, frac);
+    ctx.strokeStyle = gaugeColour(f0);
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, a0 + (a1 - a0) * f0, a0 + (a1 - a0) * f1);
+    ctx.stroke();
+  }
   const ang = a0 + (a1 - a0) * frac;
   ctx.strokeStyle = '#fff';
   ctx.lineWidth = 3;
@@ -1188,14 +1258,15 @@ function initGL() {
   const sun = new THREE.DirectionalLight(0xffffff, 0.6);
   sun.position.set(0.4, 1, 0.3);
   scene.add(sun);
-  carMesh = buildCar(0xe33333, 1);
+  const paint = paintColours();
+  carMesh = buildCar(paint.body, 1, paint.stripe);
   scene.add(carMesh);
   ghostMesh = buildCar(0x4ab3ff, 0.35);
   scene.add(ghostMesh);
 }
 
 // The car is built around the origin at the height of the wheel centres, with the nose at -z.
-function buildCar(colour, opacity) {
+function buildCar(colour, opacity, stripe = null) {
   const g = new THREE.Group();
   const transparent = opacity < 1;
   const mat = c => new THREE.MeshLambertMaterial({ color: c, transparent, opacity });
@@ -1223,6 +1294,7 @@ function buildCar(colour, opacity) {
   bodyGeo.rotateY(-Math.PI / 2);                 // profile along z, extrusion across x
   bodyGeo.translate(bodyWidth / 2, 0, 0);        // centre the body on the car
   g.add(new THREE.Mesh(bodyGeo, mat(colour)));
+  if (stripe !== null) box(0.32, 0.03, 1.9, stripe, 0, 1.0, 0.2);   // roof stripe
   box(1.9, 0.12, 3.8, 0x1a1a1a, 0, 0.1, 0);           // skirts and undertray
   // Glasshouse: cabin with a sloped windscreen and rear window
   box(1.6, 0.4, 2.0, 0x1b2633, 0, 0.72, 0.2);
@@ -2637,7 +2709,8 @@ function handleMessage(message, fromConn) {
 // Send this player's car position to everyone in the room, 10 times a second.
 setInterval(() => {
   if (!MP.peer || !track || paused || !car) return;
-  const message = { type: 'state', id: MP.peer.id, x: car.x, y: car.y, h: car.h, v: car.v };
+  const message = { type: 'state', id: MP.peer.id, x: car.x, y: car.y, h: car.h, v: car.v,
+                    paint: garage.paint, stripe: garage.stripe };
   for (const conn of MP.conns) if (conn.open) conn.send(message);
 }, MP_SEND_MS);
 
@@ -2658,7 +2731,9 @@ function updateRemoteCars() {
     if (now - p.seen > MP_STALE_MS) continue;
     let mesh = remoteCars[id];
     if (!mesh) {
-      mesh = buildCar(playerColour(id), 1);
+      const theirPaint = p.paint ? parseInt(p.paint.slice(1), 16) : playerColour(id);
+      const theirStripe = p.stripe ? parseInt(p.stripe.slice(1), 16) : null;
+      mesh = buildCar(theirPaint, 1, theirStripe);
       mesh.position.set(p.x, 0.35, -p.y);
       scene.add(mesh);
       remoteCars[id] = mesh;
@@ -2749,6 +2824,114 @@ function hostStart() {
 // ============================================================================
 // Wiring
 // ============================================================================
+
+// ============================================================================
+// Garage: paint and tuning for the player's car
+// ============================================================================
+
+// Each tuning control scales one part of the car. 1.0 is the standard car.
+const TUNING_CONTROLS = [
+  { key: 'engine', label: 'Engine power', hint: 'How hard the car pulls away from a standstill.' },
+  { key: 'topSpeed', label: 'Top speed', hint: 'How high the engine can push the car.' },
+  { key: 'brakes', label: 'Brakes', hint: 'How hard the brakes slow the car.' },
+  { key: 'aero', label: 'Aerodynamic drag', hint: 'Lower means less air resistance at speed.' },
+  { key: 'steerLock', label: 'Steering lock', hint: 'How far the front wheels turn.' },
+  { key: 'steerResponse', label: 'Steering response', hint: 'How quickly the wheel reacts to your input.' },
+  { key: 'grip', label: 'Tyre grip', hint: 'How hard the car can corner before it slides wide.' },
+];
+
+function buildTuningControls() {
+  const box = document.getElementById('gTuning');
+  box.innerHTML = '';
+  for (const control of TUNING_CONTROLS) {
+    const row = document.createElement('div');
+    row.className = 'tuning-row';
+    const label = document.createElement('label');
+    label.textContent = `${control.label}: `;
+    const value = document.createElement('span');
+    value.id = `t-value-${control.key}`;
+    label.appendChild(value);
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0.7';
+    slider.max = '1.3';
+    slider.step = '0.05';
+    slider.id = `t-${control.key}`;
+    slider.oninput = () => {
+      garage[control.key] = parseFloat(slider.value);
+      saveGarage();
+    };
+    const hint = document.createElement('span');
+    hint.className = 'hint';
+    hint.textContent = control.hint;
+    row.append(label, slider, hint);
+    box.appendChild(row);
+  }
+}
+
+function syncGarageControls() {
+  document.getElementById('gPaint').value = garage.paint;
+  document.getElementById('gStripeOn').checked = !!garage.stripe;
+  document.getElementById('gStripe').value = garage.stripeColour;
+  for (const control of TUNING_CONTROLS) {
+    const slider = document.getElementById(`t-${control.key}`);
+    slider.value = garage[control.key];
+    document.getElementById(`t-value-${control.key}`).textContent = `${Math.round(garage[control.key] * 100)}%`;
+  }
+}
+
+function saveGarage() {
+  localStorage.setItem('racer_garage', JSON.stringify(garage));
+  syncGarageControls();
+  applyGaragePaint();
+}
+
+// Rebuilds the player's car in the current paint.
+function applyGaragePaint() {
+  if (!scene || !carMesh) return;
+  scene.remove(carMesh);
+  const paint = paintColours();
+  carMesh = buildCar(paint.body, 1, paint.stripe);
+  scene.add(carMesh);
+}
+
+function openGarage() {
+  menuEls.root.hidden = true;
+  document.getElementById('garage').hidden = false;
+  syncGarageControls();
+}
+
+function closeGarage() {
+  document.getElementById('garage').hidden = true;
+  menuEls.root.hidden = false;
+}
+
+function wireGarage() {
+  buildTuningControls();
+  document.getElementById('tabGarage').onclick = openGarage;
+  document.getElementById('garageBack').onclick = closeGarage;
+  document.getElementById('gPaint').oninput = e => {
+    garage.paint = e.target.value;
+    saveGarage();
+  };
+  document.getElementById('gStripeOn').onchange = e => {
+    garage.stripe = e.target.checked ? garage.stripeColour : null;
+    saveGarage();
+  };
+  document.getElementById('gStripe').oninput = e => {
+    garage.stripeColour = e.target.value;
+    if (garage.stripe) garage.stripe = e.target.value;
+    saveGarage();
+  };
+  document.getElementById('gReset').onclick = () => {
+    garage = { ...GARAGE_DEFAULTS };
+    saveGarage();
+    closeGarage();
+    openGarage();
+  };
+  syncGarageControls();
+}
+wireGarage();
 
 function hideTrackRow(id) {
   document.getElementById(id).closest('div').hidden = true;
