@@ -29,9 +29,9 @@
   .menu-bar button, .multi-panel button { padding: 8px 14px; font-size: 14px; border: none; border-radius: 6px; cursor: pointer; background: #26313b; color: #eee; }
   .menu-status { min-height: 20px; margin-top: 14px; font-size: 14px; color: #bcd; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
-  .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
+  .card { position: relative; overflow: hidden; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
   .card:hover { border-color: #4ab3ff; }
-  .card canvas { display: block; width: 100%; border-radius: 6px; }
+  .card canvas { display: block; width: 100%; height: auto; aspect-ratio: 230 / 150; border-radius: 6px; }
   .card-title { margin-top: 10px; font-weight: bold; font-size: 15px; }
   .card-place { margin-top: 2px; font-size: 12px; opacity: 0.75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .card .star { position: absolute; top: 16px; right: 16px; width: 34px; height: 34px; border: none; border-radius: 50%;
@@ -105,6 +105,14 @@
     <button id="menuRandom">Random spot</button>
     <button id="menuClear">Clear non-favourites</button>
     <label><input type="checkbox" id="menuFavOnly"> Favourites only</label>
+    <label>Sort by
+      <select id="menuSort">
+        <option value="score">Best score</option>
+        <option value="shortest">Shortest</option>
+        <option value="longest">Longest</option>
+        <option value="place">Place name</option>
+      </select>
+    </label>
   </section>
   <section id="multiPanel" class="multi-panel" hidden>
     <button id="mpHost">Host this track</button>
@@ -1128,6 +1136,10 @@ function initGL() {
     saveSettings();
     return;
   }
+  glCanvas.addEventListener('webglcontextlost', event => {
+    event.preventDefault();
+    setStatus('The browser reset the 3D graphics. Reload the page if the view stays black.');
+  });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(innerWidth, innerHeight);
   scene = new THREE.Scene();
@@ -1364,7 +1376,17 @@ function trackBoundsLatLng() {
   };
 }
 
+// The map servers are often busy, so the building download is retried a few times.
 async function fetchBuildings(box) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const list = await fetchBuildingsOnce(box);
+    if (list) return list;
+    if (attempt < 3) await sleep(4000 * attempt);
+  }
+  return null;
+}
+
+async function fetchBuildingsOnce(box) {
   const q = `[out:json][timeout:60];(way["building"](${box.south},${box.west},${box.north},${box.east}););out geom;`;
   for (const ep of GEN.OVERPASS) {
     try {
@@ -1493,7 +1515,7 @@ function render3D(shakeX, shakeY) {
   if (!trackGroup) rebuildTrackGroup();
   if (track && buildingsFor !== track.key) rebuildBuildings();
   updateBuildings();
-  updateRemoteCars();
+  if (typeof updateRemoteCars === 'function') updateRemoteCars();
   updateGround();
 
   carMesh.position.set(car.x, 0.35, -car.y);
@@ -2258,7 +2280,7 @@ function initTrackFinder() {
   if (lib.last && lib.areas[lib.last]) showArea(lib.last);
   else setStatus('Type a postal code or address and press Search.');
 }
-initTrackFinder();
+addEventListener('load', initTrackFinder);
 </script>
 <script>
 // ============================================================================
@@ -2307,7 +2329,14 @@ function menuTrackList() {
     const picked = favOnly ? all.filter(r => favs[r.key]) : pickDiverse(all);
     for (const record of picked) entries.push({ areaKey, area, record });
   }
-  return entries.sort((a, b) => b.record.score - a.record.score);
+  const comparators = {
+    score: (a, b) => b.record.score - a.record.score,
+    shortest: (a, b) => a.record.length_km - b.record.length_km,
+    longest: (a, b) => b.record.length_km - a.record.length_km,
+    place: (a, b) => a.area.place.localeCompare(b.area.place),
+  };
+  const order = document.getElementById('menuSort').value;
+  return entries.sort(comparators[order] || comparators.score);
 }
 
 function renderMenuCards() {
@@ -2663,6 +2692,7 @@ document.getElementById('menuPlace').onkeydown = e => {
 document.getElementById('menuRandom').onclick = () => runRandom();
 document.getElementById('menuClear').onclick = clearNonFavourites;
 menuEls.favOnly.onchange = () => renderMenuCards();
+document.getElementById('menuSort').onchange = () => renderMenuCards();
 
 document.getElementById('tabSingle').onclick = () => setMenuTab('single');
 document.getElementById('tabMulti').onclick = () => setMenuTab('multi');
