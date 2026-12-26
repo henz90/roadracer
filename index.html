@@ -1,6 +1,6 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Road Racer</title>
-<link rel="icon" href="favicon.ico" type="image/x-icon">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%9A%97%3C/text%3E%3C/svg%3E">
 <style>
   body { margin: 0; background: #2e3b2e; color: #eee; font-family: sans-serif; overflow: hidden; }
   canvas { position: absolute; top: 0; left: 0; display: block; }
@@ -52,6 +52,18 @@
   .upgrade-row .hint { grid-column: 1 / -1; font-size: 12px; opacity: 0.7; }
   .upgrade-row button { width: 32px; height: 32px; font-size: 18px; }
   #garage canvas { position: relative; top: auto; left: auto; display: block; }
+  #gModel { width: 100%; height: 260px; cursor: grab; touch-action: none; display: block; }
+  #gModel:active { cursor: grabbing; }
+  @media (max-width: 900px) {
+    .garage-layout { grid-template-columns: 1fr; }
+    .garage-left { order: -1; }
+    .budget { min-width: 0; width: 100%; margin-left: 0; }
+    .menu-head { flex-wrap: wrap; gap: 12px; }
+    .menu-bar input { width: 100%; }
+    #gModel { height: 200px; }
+    .menu-status { font-size: 13px; }
+  }
+
   .garage-head { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
   .garage-head h1 { margin: 0; font-size: 26px; }
   .budget { margin-left: auto; min-width: 240px; }
@@ -192,8 +204,8 @@
   <div class="garage-layout">
     <aside class="garage-left">
       <div class="garage-card">
-        <canvas id="gPreview" width="520" height="280"></canvas>
-        <p class="preview-note">Your car. Wheelbase, tyres and exhaust change as you upgrade.</p>
+        <canvas id="gModel" aria-label="Your car, drag to rotate"></canvas>
+        <p class="preview-note">Drag the car to turn it around.</p>
       </div>
       <div class="garage-card">
         <h2>Performance profile</h2>
@@ -3134,7 +3146,7 @@ function renderUpgrades() {
     }
     box.appendChild(section);
   }
-  drawCarPreview();
+  updateGarageModel();
   drawRadar();
 }
 
@@ -3231,89 +3243,81 @@ function drawRadar() {
   c.textAlign = 'left';
 }
 
-// Side view of the player's car. Shows wheelbase, tyre thickness, exhaust glow and paint.
-function drawCarPreview() {
-  const canvas = document.getElementById('gPreview');
-  const c = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height;
-  const up = garage.upgrades;
-  const ground = H * 0.74, cx = W / 2, s = 62;
-  const toX = m => cx - m * s;            // the nose (negative metres in the profile) is drawn on the right
-  const toY = m => ground - m * s;
+// ---------- Garage: a 3D model of the player's car that can be turned by dragging ----------
+const garageView = { renderer: null, scene: null, camera: null, model: null, yaw: 0.6,
+                     dragging: false, lastX: 0, lastIdle: 0, width: 0 };
 
-  c.clearRect(0, 0, W, H);
-  c.fillStyle = 'rgba(255,255,255,0.06)';
-  c.fillRect(0, ground, W, H - ground);
-  c.strokeStyle = 'rgba(255,255,255,0.25)';
-  c.setLineDash([12, 10]);
-  c.beginPath(); c.moveTo(0, ground + 10); c.lineTo(W, ground + 10); c.stroke();
-  c.setLineDash([]);
+function initGarageView() {
+  if (garageView.renderer || typeof THREE === 'undefined') return;
+  const canvas = document.getElementById('gModel');
+  garageView.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+  garageView.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  garageView.scene = new THREE.Scene();
+  garageView.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+  garageView.camera.position.set(0, 3.2, 8.5);
+  garageView.camera.lookAt(0, 0.7, 0);
+  garageView.scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.7);
+  sun.position.set(3, 6, 4);
+  garageView.scene.add(sun);
+  const floor = new THREE.Mesh(new THREE.CircleGeometry(4.5, 48), new THREE.MeshBasicMaterial({ color: 0x1a232d }));
+  floor.rotation.x = -Math.PI / 2;
+  garageView.scene.add(floor);
 
-  // Exhaust glow grows with engine power
-  const glow = 10 + 14 * up.engine;
-  const gx = toX(2.2), gy = toY(0.28);
-  const grad = c.createRadialGradient(gx, gy, 2, gx, gy, glow);
-  grad.addColorStop(0, 'rgba(255,170,60,0.9)');
-  grad.addColorStop(1, 'rgba(255,120,30,0)');
-  c.fillStyle = grad;
-  c.beginPath(); c.arc(gx, gy, glow, 0, Math.PI * 2); c.fill();
-
-  // Body: the same wedge profile as the 3D car
-  const profile = [[-2.1, 0.12], [-2.1, 0.34], [-1.1, 0.52], [0.2, 0.6], [1.6, 0.5], [2.1, 0.3], [2.1, 0.12]];
-  c.beginPath();
-  profile.forEach(([x, y], i) => { if (i) c.lineTo(toX(x), toY(y)); else c.moveTo(toX(x), toY(y)); });
-  c.closePath();
-  c.fillStyle = garage.paint;
-  c.fill();
-  c.strokeStyle = '#000';
-  c.lineWidth = 2;
-  c.stroke();
-
-  // Glass
-  c.beginPath();
-  [[-1.0, 0.5], [-0.4, 0.68], [0.9, 0.68], [1.35, 0.5]].forEach(([x, y], i) => {
-    if (i) c.lineTo(toX(x), toY(y)); else c.moveTo(toX(x), toY(y));
+  canvas.addEventListener('pointerdown', e => {
+    garageView.dragging = true;
+    garageView.lastX = e.clientX;
+    canvas.setPointerCapture(e.pointerId);
   });
-  c.closePath();
-  c.fillStyle = '#1b2633';
-  c.fill();
-
-  // Roof stripe
-  if (garage.stripe) {
-    c.strokeStyle = garage.stripe;
-    c.lineWidth = 6;
-    c.beginPath();
-    c.moveTo(toX(-0.9), toY(0.7));
-    c.lineTo(toX(1.2), toY(0.6));
-    c.stroke();
-  }
-
-  // Wheels: half the wheelbase is set by the Short wheelbase upgrade; tyres thicken with grip
-  const halfBase = 1.3 * garage.wheelbase;
-  for (const wx of [-halfBase, halfBase]) {
-    const x = toX(wx), y = toY(0.34), r = 0.34 * s;
-    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2);
-    c.fillStyle = '#111'; c.fill();
-    c.lineWidth = 3 + 2 * up.grip;
-    c.strokeStyle = up.grip ? '#7fd3ff' : '#333';
-    c.stroke();
-    c.beginPath(); c.arc(x, y, 0.2 * s, 0, Math.PI * 2);
-    c.fillStyle = '#aaa'; c.fill();
-    // Brake disc glows when braking is upgraded
-    if (up.brakes) {
-      c.beginPath(); c.arc(x, y, 0.24 * s, 0, Math.PI * 2);
-      c.strokeStyle = `rgba(255,${120 - 20 * up.brakes},60,0.9)`;
-      c.lineWidth = 2 + up.brakes;
-      c.stroke();
-    }
-  }
-
-  c.fillStyle = 'rgba(255,255,255,0.7)';
-  c.font = '13px sans-serif';
-  c.textAlign = 'center';
-  c.fillText(`Wheelbase ${(2.6 * garage.wheelbase).toFixed(2)} m`, cx, H - 12);
-  c.textAlign = 'left';
+  canvas.addEventListener('pointermove', e => {
+    if (!garageView.dragging) return;
+    garageView.yaw += (e.clientX - garageView.lastX) * 0.01;
+    garageView.lastX = e.clientX;
+  });
+  const release = () => {
+    garageView.dragging = false;
+    garageView.lastIdle = performance.now();
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
+  updateGarageModel();
 }
+
+// Rebuilds the 3D car in the current paint and stripe.
+function updateGarageModel() {
+  if (!garageView.scene) return;
+  if (garageView.model) garageView.scene.remove(garageView.model);
+  const paint = paintColours();
+  garageView.model = buildCar(paint.body, 1, paint.stripe);
+  garageView.model.position.y = 0.35;
+  garageView.scene.add(garageView.model);
+}
+
+function renderGarageView() {
+  if (!garageView.renderer) return;
+  const canvas = garageView.renderer.domElement;
+  if (canvas.clientWidth !== garageView.width) {
+    garageView.width = canvas.clientWidth;
+    const h = Math.round(canvas.clientWidth * 0.6);
+    garageView.renderer.setSize(canvas.clientWidth, h, false);
+    garageView.camera.aspect = canvas.clientWidth / h;
+    garageView.camera.updateProjectionMatrix();
+  }
+  // Slow turn while idle, so the car is easy to look at without touching it
+  if (!garageView.dragging && performance.now() - garageView.lastIdle > 1500) garageView.yaw += 0.004;
+  if (garageView.model) garageView.model.rotation.y = garageView.yaw;
+  garageView.renderer.render(garageView.scene, garageView.camera);
+}
+
+// Draws the garage only while it is open, to keep the rest of the game smooth.
+function garageLoop() {
+  if (!document.getElementById('garage').hidden) {
+    initGarageView();
+    renderGarageView();
+  }
+  requestAnimationFrame(garageLoop);
+}
+requestAnimationFrame(garageLoop);
 
 function changeUpgrade(key, delta) {
   const next = garage.upgrades[key] + delta;
