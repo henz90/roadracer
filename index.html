@@ -279,6 +279,45 @@ function tileUrl(z, x, y) { return TILE_URL.replace('{z}', z).replace('{y}', y).
 
 // Driving grip and steering lock.
 const DRIVE = { grip: 1.2, lock: 1.0 };
+// ---------- Driving tuning (stage 1 of the refactor) ----------
+// Every number that shapes how the car drives lives here. Speeds are in metres per second,
+// accelerations in metres per second squared, and multipliers are relative to the standard car.
+const DRIVING = {
+  // Top speed (m/s) on the road and on the shoulder, before the speed slider and garage multiply it
+  TOP_SPEED_ROAD: 60,
+  TOP_SPEED_SHOULDER: 30,
+  // Most speed in reverse (m/s)
+  REVERSE_SPEED_ROAD: 10,
+  REVERSE_SPEED_SHOULDER: 6,
+  // Engine push from a standstill (m/s²), and how much of it the shoulder keeps
+  ENGINE_PUSH: 18,
+  SHOULDER_ENGINE_FACTOR: 0.7,
+  // Braking (m/s²): forward braking, and the gentle push used to reverse
+  BRAKE_FORCE: 25,
+  REVERSE_FORCE: 8,
+  // Rolling resistance (m/s²) on the road and on the shoulder: slows the car when you lift off
+  ROLLING_ROAD: 3.0,
+  ROLLING_SHOULDER: 6.0,
+  // Air drag: deceleration = AIR_DRAG × speed²
+  AIR_DRAG: 0.003,
+  // How fast the car gives up speed above its top speed (m/s²), and how quickly reverse speed is recovered
+  OVER_TOP_SPEED_DECAY: 30,
+  REVERSE_RECOVERY: 8,
+  // How quickly sideways slide is recovered by the tyres, on the road and on the shoulder (1/s)
+  GRIP_ROAD: 12,
+  GRIP_SHOULDER: 4,
+  // Steering: how quickly the wheel reacts (1/s), and how quickly a spin settles (1/s)
+  STEER_RESPONSE: 5,
+  SPIN_DAMPING: 2.5,
+  // Walls: bounciness, the speed that counts as a hit, the speed that counts as a full hit,
+  // how much the car turns to follow the wall after a hit, and how fast scraping costs speed (1/s)
+  WALL_RESTITUTION: 0.25,
+  WALL_HIT_MIN: 3,
+  WALL_HIT_FULL: 25,
+  WALL_TURN_TO_FOLLOW: 0.5,
+  WALL_SCRAPE_DAMPING: 6,
+};
+
 
 // ---------- Settings, saved between sessions ----------
 const DEFAULTS = {
@@ -695,12 +734,12 @@ function nearestOn(x, y, sRef) {
 // The speed slider adds extra push only at high speed, so pull-away is unchanged.
 function enginePush(u, cap, boost) {
   const x = Math.max(0, Math.min(1, u / cap));
-  return 18 * (1 - x) * (1 + (boost - 1) * x);
+  return DRIVING.ENGINE_PUSH * (1 - x) * (1 + (boost - 1) * x);
 }
 
 // The speed the car settles at with the throttle held down, found by bisection.
 function terminalSpeed(cap, boost) {
-  const netAccel = u => enginePush(u, cap, boost) * garage.engine - 3.0 * Math.tanh(u / 0.5) - 0.003 * garage.aero * u * u;
+  const netAccel = u => enginePush(u, cap, boost) * garage.engine - DRIVING.ROLLING_ROAD * Math.tanh(u / 0.5) - DRIVING.AIR_DRAG * garage.aero * u * u;
   if (netAccel(cap) > 0) return cap;
   let lo = 0, hi = cap;
   for (let i = 0; i < 40; i++) {
@@ -728,9 +767,9 @@ function update(dt) {
   const P = DRIVE;
   const boost = settings.boost;
 
-  const maxFwd = (onRoad ? 60 : 30) * boost * garage.topSpeed;   // top speed scales with the slider
-  const maxRev = onRoad ? 10 : 6;
-  const grip = (onRoad ? 12 : 4) * P.grip * garage.grip;     // how quickly sideways slide is recovered
+  const maxFwd = (onRoad ? DRIVING.TOP_SPEED_ROAD : DRIVING.TOP_SPEED_SHOULDER) * boost * garage.topSpeed;   // top speed scales with the slider
+  const maxRev = onRoad ? DRIVING.REVERSE_SPEED_ROAD : DRIVING.REVERSE_SPEED_SHOULDER;
+  const grip = (onRoad ? DRIVING.GRIP_ROAD : DRIVING.GRIP_SHOULDER) * P.grip * garage.grip;     // how quickly sideways slide is recovered
   const gMax = (onRoad ? G_ROAD : G_SHOULDER) * P.grip * garage.grip;
 
   // Speed along and across the car, from the current heading and velocity.
@@ -740,16 +779,16 @@ function update(dt) {
 
   // Engine: strong at low speed, fading to nothing at top speed. Brakes. Friction.
   let a = 0;
-  a += enginePush(Math.max(0, u), maxFwd, boost) * garage.engine * inp.throttle * (onRoad ? 1 : 0.7);
-  if (inp.brake > 0.05) a += (u > 1 ? -25 * garage.brakes : -8) * inp.brake;
-  a -= (onRoad ? 3.0 : 6.0) * Math.tanh(u / 0.5);   // rolling resistance: slows you with no input
-  a -= 0.003 * garage.aero * u * Math.abs(u);                      // air drag
+  a += enginePush(Math.max(0, u), maxFwd, boost) * garage.engine * inp.throttle * (onRoad ? 1 : DRIVING.SHOULDER_ENGINE_FACTOR);
+  if (inp.brake > 0.05) a += (u > 1 ? -DRIVING.BRAKE_FORCE * garage.brakes : -DRIVING.REVERSE_FORCE) * inp.brake;
+  a -= (onRoad ? DRIVING.ROLLING_ROAD : DRIVING.ROLLING_SHOULDER) * Math.tanh(u / 0.5);   // rolling resistance: slows you with no input
+  a -= DRIVING.AIR_DRAG * garage.aero * u * Math.abs(u);                      // air drag
   u += a * dt;
-  if (u > maxFwd) u = Math.max(maxFwd, u - 30 * dt);
-  if (u < -maxRev) u = Math.min(-maxRev, u + 8 * dt);
+  if (u > maxFwd) u = Math.max(maxFwd, u - DRIVING.OVER_TOP_SPEED_DECAY * dt);
+  if (u < -maxRev) u = Math.min(-maxRev, u + DRIVING.REVERSE_RECOVERY * dt);
 
   // Steering: smoothed, with lock that depends on speed and the chosen preset.
-  car.steer += (inp.steer * steerLock(u) * P.lock * garage.steerLock - car.steer) * Math.min(1, 5 * garage.steerResponse * dt);
+  car.steer += (inp.steer * steerLock(u) * P.lock * garage.steerLock - car.steer) * Math.min(1, DRIVING.STEER_RESPONSE * garage.steerResponse * dt);
 
   // Turning rate from the steering, limited by grip. Past the grip limit the car turns less
   // than the wheels ask for, so it pushes wide instead of snapping round.
@@ -762,7 +801,7 @@ function update(dt) {
   let vx = u * fx - w * fy;
   let vy = u * fy + w * fx;
   car.h += yaw * dt + (car.spin || 0) * dt;
-  car.spin = (car.spin || 0) * Math.exp(-2.5 * dt);
+  car.spin = (car.spin || 0) * Math.exp(-DRIVING.SPIN_DAMPING * dt);
   const nx = Math.cos(car.h), ny = Math.sin(car.h);
   const u2 = vx * nx + vy * ny;
   let w2 = -vx * ny + vy * nx;
@@ -786,17 +825,17 @@ function update(dt) {
     car.y = n.cy + uy * WALL;
     const vn = car.vx * ux + car.vy * uy;      // speed into the wall (positive = into it)
     if (vn > 0) {
-      frameImpact = vn > 3 ? Math.min(1, vn / 25) : 0;
+      frameImpact = vn > DRIVING.WALL_HIT_MIN ? Math.min(1, vn / DRIVING.WALL_HIT_FULL) : 0;
       frameImpactX = car.x; frameImpactY = car.y;
-      const e = 0.25;
+      const e = DRIVING.WALL_RESTITUTION;
       car.vx -= (1 + e) * vn * ux;
       car.vy -= (1 + e) * vn * uy;
       const target = Math.atan2(car.vy, car.vx);
       const diff = Math.atan2(Math.sin(target - car.h), Math.cos(target - car.h));
-      car.h += diff * 0.5;
+      car.h += diff * DRIVING.WALL_TURN_TO_FOLLOW;
     }
     // Scraping along a wall costs speed, so holding throttle against it does not carry you forever.
-    const scrape = Math.exp(-6 * dt);
+    const scrape = Math.exp(-DRIVING.WALL_SCRAPE_DAMPING * dt);
     car.vx *= scrape;
     car.vy *= scrape;
     wallScrape = true;
