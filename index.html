@@ -50,6 +50,32 @@
   .upgrade-row { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 10px; align-items: center; margin: 12px 0; }
   .upgrade-row .hint { grid-column: 1 / -1; font-size: 12px; opacity: 0.7; }
   .upgrade-row button { width: 32px; height: 32px; font-size: 18px; }
+  .garage-head { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
+  .garage-head h1 { margin: 0; font-size: 26px; }
+  .budget { margin-left: auto; min-width: 240px; }
+  .budget span { display: block; font-size: 12px; opacity: 0.7; }
+  .budget strong { font-size: 18px; }
+  .budget-bar { height: 8px; margin-top: 6px; border-radius: 4px; background: #26313b; overflow: hidden; }
+  #gBudgetFill { height: 100%; background: #4ab3ff; transition: width 0.2s; }
+  .garage-layout { display: grid; grid-template-columns: 360px 1fr; gap: 16px; margin-top: 18px; align-items: start; }
+  .garage-left, .garage-right { display: flex; flex-direction: column; gap: 14px; }
+  .garage-left .garage-card canvas { width: 100%; height: auto; display: block; }
+  .preview-note { font-size: 12px; opacity: 0.7; margin: 8px 0 0; }
+  .stat-group { margin-bottom: 18px; }
+  .stat-group h3 { margin: 0 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; opacity: 0.7; }
+  .stat-card { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; background: #1b232b;
+               border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
+  .stat-top { display: flex; align-items: center; justify-content: space-between; grid-column: 1 / -1; }
+  .stat-name { font-weight: bold; font-size: 15px; }
+  .pips { display: flex; gap: 4px; }
+  .pip { width: 22px; height: 8px; border-radius: 3px; background: #2a3440; }
+  .pip.on { background: linear-gradient(90deg, #4ab3ff, #7fd3ff); }
+  .stat-now { grid-column: 1 / -1; color: #bfe6ff; font-size: 13px; }
+  .stat-next { grid-column: 1 / -1; font-size: 12px; opacity: 0.75; }
+  .stat-card .hint { grid-column: 1 / -1; font-size: 12px; opacity: 0.6; }
+  .stat-buttons { grid-column: 1 / -1; justify-self: end; display: flex; gap: 6px; }
+  .stat-buttons button { width: 34px; height: 30px; font-size: 18px; }
+  .danger { background: #5a2a2a !important; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
   .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
   .card:hover { border-color: #4ab3ff; }
@@ -152,28 +178,36 @@
   <button id="toTop" class="to-top">Top ^</button>
 </div>
 <div id="garage" hidden>
-  <header class="menu-head">
+  <header class="garage-head">
+    <button id="garageBack" class="tab">&larr; Back to menu</button>
     <h1>Garage</h1>
-    <button id="garageBack" class="tab">Back to menu</button>
+    <div class="budget">
+      <span>Upgrade points</span>
+      <strong id="gPoints"></strong>
+      <div class="budget-bar"><div id="gBudgetFill"></div></div>
+    </div>
   </header>
-  <section class="garage-grid">
-    <div class="garage-card">
-      <h2>Paint</h2>
-      <label>Body colour <input type="color" id="gPaint"></label>
-      <label><input type="checkbox" id="gStripeOn"> Roof stripe</label>
-      <label>Stripe colour <input type="color" id="gStripe"></label>
-    </div>
-    <div class="garage-card">
-      <h2>Tuning</h2>
-      <div id="gTuning"></div>
-    </div>
-    <div class="garage-card">
-      <h2>Reset</h2>
-      <button id="gReset">Reset to standard</button>
-    </div>
-  </section>
+  <div class="garage-layout">
+    <aside class="garage-left">
+      <div class="garage-card">
+        <canvas id="gPreview" width="520" height="280"></canvas>
+        <p class="preview-note">Your car. Wheelbase, tyres and exhaust change as you upgrade.</p>
+      </div>
+      <div class="garage-card">
+        <h2>Performance profile</h2>
+        <canvas id="gRadar" width="300" height="270"></canvas>
+      </div>
+      <div class="garage-card">
+        <h2>Paint</h2>
+        <label>Body <input type="color" id="gPaint"></label>
+        <label><input type="checkbox" id="gStripeOn"> Roof stripe</label>
+        <label>Stripe <input type="color" id="gStripe"></label>
+      </div>
+      <button id="gReset" class="danger">Reset to standard</button>
+    </aside>
+    <main class="garage-right" id="gTuning"></main>
+  </div>
 </div>
-<div id="wrongWay" hidden>WRONG WAY</div>
 <div id="streetSign">Unnamed road</div>
 <div id="startLights" hidden>
   <div class="lamp-row">
@@ -3039,40 +3073,235 @@ function pointsSpent() {
 }
 
 // Draws the point-buy list: each stat with its level, and +/- buttons.
+// Stat groups in the garage, shown as separate sections.
+const GARAGE_GROUPS = [
+  { title: 'Powertrain', keys: ['engine', 'topSpeed', 'mass'] },
+  { title: 'Brakes and aero', keys: ['brakes', 'aero'] },
+  { title: 'Handling', keys: ['steerLock', 'steerResponse', 'grip', 'wheelbase'] },
+];
+
+// Short labels for the performance profile.
+const RADAR_LABELS = {
+  engine: 'Engine', topSpeed: 'Top speed', mass: 'Weight', brakes: 'Brakes', aero: 'Aero',
+  steerLock: 'Lock', steerResponse: 'Response', grip: 'Grip', wheelbase: 'Wheelbase',
+};
+
+// What one stat does, in plain numbers, at a given level.
+function statEffect(key, level) {
+  const p = n => `${Math.round(n)}%`;
+  switch (key) {
+    case 'engine': return `+${p(8 * level)} pull-away`;
+    case 'topSpeed': return `+${p(5 * level)} top speed`;
+    case 'brakes': return `+${p(8 * level)} braking force`;
+    case 'aero': return `\u2212${p(8 * level)} air drag`;
+    case 'steerLock': return `+${p(6 * level)} wheel angle`;
+    case 'steerResponse': return `+${p(10 * level)} steering speed`;
+    case 'grip': return `+${p(6 * level)} grip`;
+    case 'wheelbase': return `\u2212${p(5 * level)} wheelbase (sharper turns)`;
+    case 'mass': return `\u2212${p(5 * level)} weight (faster acceleration and braking)`;
+    default: return '';
+  }
+}
+
 function renderUpgrades() {
   const box = document.getElementById('gTuning');
   const spent = pointsSpent();
   box.innerHTML = '';
 
-  const summary = document.createElement('p');
-  summary.textContent = `Points left: ${UPGRADE_BUDGET - spent} of ${UPGRADE_BUDGET}`;
-  box.appendChild(summary);
+  document.getElementById('gPoints').textContent = `${UPGRADE_BUDGET - spent} of ${UPGRADE_BUDGET} left`;
+  document.getElementById('gBudgetFill').style.width = `${(spent / UPGRADE_BUDGET) * 100}%`;
 
-  for (const stat of UPGRADE_STATS) {
-    const level = garage.upgrades[stat.key];
-    const row = document.createElement('div');
-    row.className = 'upgrade-row';
-
-    const name = document.createElement('span');
-    name.textContent = `${stat.label}  ${'●'.repeat(level)}${'○'.repeat(MAX_LEVEL - level)}`;
-
-    const minus = document.createElement('button');
-    minus.textContent = '−';
-    minus.disabled = level === 0;
-    minus.onclick = () => changeUpgrade(stat.key, -1);
-
-    const plus = document.createElement('button');
-    plus.textContent = '+';
-    plus.disabled = level >= MAX_LEVEL || spent >= UPGRADE_BUDGET;
-    plus.onclick = () => changeUpgrade(stat.key, 1);
-
-    const hint = document.createElement('span');
-    hint.className = 'hint';
-    hint.textContent = stat.hint;
-
-    row.append(name, minus, plus, hint);
-    box.appendChild(row);
+  for (const group of GARAGE_GROUPS) {
+    const section = document.createElement('section');
+    section.className = 'stat-group';
+    const heading = document.createElement('h3');
+    heading.textContent = group.title;
+    section.appendChild(heading);
+    for (const key of group.keys) {
+      const stat = UPGRADE_STATS.find(s => s.key === key);
+      section.appendChild(buildStatCard(stat, spent));
+    }
+    box.appendChild(section);
   }
+  drawCarPreview();
+  drawRadar();
+}
+
+function buildStatCard(stat, spent) {
+  const level = garage.upgrades[stat.key];
+  const card = document.createElement('div');
+  card.className = 'stat-card';
+
+  const top = document.createElement('div');
+  top.className = 'stat-top';
+  const name = document.createElement('div');
+  name.className = 'stat-name';
+  name.textContent = stat.label;
+  const pips = document.createElement('div');
+  pips.className = 'pips';
+  for (let i = 1; i <= MAX_LEVEL; i++) {
+    const pip = document.createElement('span');
+    pip.className = 'pip' + (i <= level ? ' on' : '');
+    pips.appendChild(pip);
+  }
+  top.append(name, pips);
+
+  const now = document.createElement('div');
+  now.className = 'stat-now';
+  now.textContent = level === 0 ? 'Basic: no change yet' : statEffect(stat.key, level);
+
+  const next = document.createElement('div');
+  next.className = 'stat-next';
+  next.textContent = level < MAX_LEVEL ? `Next point: ${statEffect(stat.key, level + 1)}` : 'Fully upgraded';
+
+  const hint = document.createElement('div');
+  hint.className = 'hint';
+  hint.textContent = stat.hint;
+
+  const buttons = document.createElement('div');
+  buttons.className = 'stat-buttons';
+  const minus = document.createElement('button');
+  minus.textContent = '\u2212';
+  minus.title = 'Remove a point';
+  minus.disabled = level === 0;
+  minus.onclick = () => changeUpgrade(stat.key, -1);
+  const plus = document.createElement('button');
+  plus.textContent = '+';
+  plus.title = 'Add a point';
+  plus.disabled = level >= MAX_LEVEL || spent >= UPGRADE_BUDGET;
+  plus.onclick = () => changeUpgrade(stat.key, 1);
+  buttons.append(minus, plus);
+
+  card.append(top, now, next, hint, buttons);
+  return card;
+}
+
+// Spider chart of all nine stats: the more of each stat, the further out the shape reaches.
+function drawRadar() {
+  const canvas = document.getElementById('gRadar');
+  const c = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const cx = W / 2, cy = H / 2 + 6, R = 92;
+  const keys = UPGRADE_STATS.map(s => s.key);
+  const n = keys.length;
+  const point = (i, f) => {
+    const a = -Math.PI / 2 + i * 2 * Math.PI / n;
+    return [cx + Math.cos(a) * R * f, cy + Math.sin(a) * R * f];
+  };
+  c.clearRect(0, 0, W, H);
+
+  c.strokeStyle = 'rgba(255,255,255,0.12)';
+  c.lineWidth = 1;
+  for (const f of [0.25, 0.5, 0.75, 1]) {
+    c.beginPath();
+    keys.forEach((_, i) => { const [x, y] = point(i, f); if (i) c.lineTo(x, y); else c.moveTo(x, y); });
+    c.closePath();
+    c.stroke();
+  }
+  c.font = '11px sans-serif';
+  c.fillStyle = 'rgba(255,255,255,0.8)';
+  keys.forEach((k, i) => {
+    const [x, y] = point(i, 1.22);
+    c.textAlign = x < cx - 6 ? 'right' : x > cx + 6 ? 'left' : 'center';
+    c.fillText(RADAR_LABELS[k], x, y + 4);
+  });
+
+  c.beginPath();
+  keys.forEach((k, i) => {
+    const [x, y] = point(i, Math.max(0.04, garage.upgrades[k] / MAX_LEVEL));
+    if (i) c.lineTo(x, y); else c.moveTo(x, y);
+  });
+  c.closePath();
+  c.fillStyle = 'rgba(74,179,255,0.35)';
+  c.fill();
+  c.strokeStyle = '#4ab3ff';
+  c.lineWidth = 2;
+  c.stroke();
+  c.textAlign = 'left';
+}
+
+// Side view of the player's car. Shows wheelbase, tyre thickness, exhaust glow and paint.
+function drawCarPreview() {
+  const canvas = document.getElementById('gPreview');
+  const c = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const up = garage.upgrades;
+  const ground = H * 0.74, cx = W / 2, s = 62;
+  const toX = m => cx - m * s;            // the nose (negative metres in the profile) is drawn on the right
+  const toY = m => ground - m * s;
+
+  c.clearRect(0, 0, W, H);
+  c.fillStyle = 'rgba(255,255,255,0.06)';
+  c.fillRect(0, ground, W, H - ground);
+  c.strokeStyle = 'rgba(255,255,255,0.25)';
+  c.setLineDash([12, 10]);
+  c.beginPath(); c.moveTo(0, ground + 10); c.lineTo(W, ground + 10); c.stroke();
+  c.setLineDash([]);
+
+  // Exhaust glow grows with engine power
+  const glow = 10 + 14 * up.engine;
+  const gx = toX(2.2), gy = toY(0.28);
+  const grad = c.createRadialGradient(gx, gy, 2, gx, gy, glow);
+  grad.addColorStop(0, 'rgba(255,170,60,0.9)');
+  grad.addColorStop(1, 'rgba(255,120,30,0)');
+  c.fillStyle = grad;
+  c.beginPath(); c.arc(gx, gy, glow, 0, Math.PI * 2); c.fill();
+
+  // Body: the same wedge profile as the 3D car
+  const profile = [[-2.1, 0.12], [-2.1, 0.34], [-1.1, 0.52], [0.2, 0.6], [1.6, 0.5], [2.1, 0.3], [2.1, 0.12]];
+  c.beginPath();
+  profile.forEach(([x, y], i) => { if (i) c.lineTo(toX(x), toY(y)); else c.moveTo(toX(x), toY(y)); });
+  c.closePath();
+  c.fillStyle = garage.paint;
+  c.fill();
+  c.strokeStyle = '#000';
+  c.lineWidth = 2;
+  c.stroke();
+
+  // Glass
+  c.beginPath();
+  [[-1.0, 0.5], [-0.4, 0.68], [0.9, 0.68], [1.35, 0.5]].forEach(([x, y], i) => {
+    if (i) c.lineTo(toX(x), toY(y)); else c.moveTo(toX(x), toY(y));
+  });
+  c.closePath();
+  c.fillStyle = '#1b2633';
+  c.fill();
+
+  // Roof stripe
+  if (garage.stripe) {
+    c.strokeStyle = garage.stripe;
+    c.lineWidth = 6;
+    c.beginPath();
+    c.moveTo(toX(-0.9), toY(0.7));
+    c.lineTo(toX(1.2), toY(0.6));
+    c.stroke();
+  }
+
+  // Wheels: half the wheelbase is set by the Short wheelbase upgrade; tyres thicken with grip
+  const halfBase = 1.3 * garage.wheelbase;
+  for (const wx of [-halfBase, halfBase]) {
+    const x = toX(wx), y = toY(0.34), r = 0.34 * s;
+    c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2);
+    c.fillStyle = '#111'; c.fill();
+    c.lineWidth = 3 + 2 * up.grip;
+    c.strokeStyle = up.grip ? '#7fd3ff' : '#333';
+    c.stroke();
+    c.beginPath(); c.arc(x, y, 0.2 * s, 0, Math.PI * 2);
+    c.fillStyle = '#aaa'; c.fill();
+    // Brake disc glows when braking is upgraded
+    if (up.brakes) {
+      c.beginPath(); c.arc(x, y, 0.24 * s, 0, Math.PI * 2);
+      c.strokeStyle = `rgba(255,${120 - 20 * up.brakes},60,0.9)`;
+      c.lineWidth = 2 + up.brakes;
+      c.stroke();
+    }
+  }
+
+  c.fillStyle = 'rgba(255,255,255,0.7)';
+  c.font = '13px sans-serif';
+  c.textAlign = 'center';
+  c.fillText(`Wheelbase ${(2.6 * garage.wheelbase).toFixed(2)} m`, cx, H - 12);
+  c.textAlign = 'left';
 }
 
 function changeUpgrade(key, delta) {
