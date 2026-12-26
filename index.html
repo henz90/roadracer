@@ -292,8 +292,8 @@ let waitingAction = null;          // set while the player is choosing a new key
 let prevRestart = false;
 addEventListener('keydown', e => {
   initAudio();
-  // While the player is typing into a box, keys belong to the box, not the car.
-  if (e.target.matches('input, select, textarea')) return;
+  // While the player is typing into a text box, keys belong to the box, not the car.
+  if (e.target.matches('input[type=text], input[type=search], input:not([type]), textarea')) return;
   if (waitingAction) {
     settings.keys[waitingAction] = [e.code];
     saveSettings();
@@ -2950,6 +2950,7 @@ function refreshPaused() {
 
 function startCountdown() {
   if (!track) return;
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   reset();                          // everyone starts from the grid
   countdownStart = performance.now();
   refreshPaused();
