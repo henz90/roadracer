@@ -11,6 +11,9 @@
   #hud summary { cursor: pointer; }
   .keyrow { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
   .keyrow button { min-width: 90px; }
+  #wrongWay { position: absolute; top: 120px; left: 50%; transform: translateX(-50%); z-index: 2;
+              background: #d01f1f; color: #fff; font: bold 28px sans-serif; padding: 8px 24px; border-radius: 8px;
+              box-shadow: 0 4px 14px rgba(0,0,0,0.6); letter-spacing: 2px; }
   #streetSign { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: #0f6b3a;
                 color: #fff; border: 3px solid #fff; border-radius: 6px; padding: 6px 22px; font-weight: bold;
                 font-size: 18px; box-shadow: 0 2px 8px rgba(0,0,0,0.5); z-index: 2; white-space: nowrap; }
@@ -42,6 +45,11 @@
   .garage-card button { padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: #26313b; color: #eee; }
   .tuning-row { margin: 12px 0; }
   .tuning-row .hint { display: block; font-size: 12px; opacity: 0.7; margin-top: 2px; }
+  .to-top { position: fixed; right: 24px; bottom: 20px; padding: 10px 16px; border: none; border-radius: 20px; cursor: pointer;
+            background: #4ab3ff; color: #06121c; font-weight: bold; box-shadow: 0 4px 12px rgba(0,0,0,0.5); }
+  .upgrade-row { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 10px; align-items: center; margin: 12px 0; }
+  .upgrade-row .hint { grid-column: 1 / -1; font-size: 12px; opacity: 0.7; }
+  .upgrade-row button { width: 32px; height: 32px; font-size: 18px; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
   .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
   .card:hover { border-color: #4ab3ff; }
@@ -141,6 +149,7 @@
   <div id="menuStatus" class="menu-status"></div>
   <div id="placePicker" class="place-picker" hidden></div>
   <div id="menuCards" class="cards"></div>
+  <button id="toTop" class="to-top">Top ^</button>
 </div>
 <div id="garage" hidden>
   <header class="menu-head">
@@ -164,6 +173,7 @@
     </div>
   </section>
 </div>
+<div id="wrongWay" hidden>WRONG WAY</div>
 <div id="streetSign">Unnamed road</div>
 <div id="startLights" hidden>
   <div class="lamp-row">
@@ -334,14 +344,33 @@ let paused = true;   // true while the menu is open
 // The garage: paint, and tuning multipliers (1 = standard). Saved between sessions.
 const GARAGE_DEFAULTS = {
   paint: '#e33333', stripe: null, stripeColour: '#ffffff',
-  engine: 1, topSpeed: 1, brakes: 1, aero: 1, steerLock: 1, steerResponse: 1, grip: 1,
+  upgrades: { engine: 0, topSpeed: 0, brakes: 0, aero: 0, steerLock: 0, steerResponse: 0, grip: 0, wheelbase: 0, mass: 0 },
 };
+const GARAGE_KEY = 'racer_garage_v2';
+
+// Turns the point-buy levels into the multipliers the driving code reads (1 = basic car).
+function withTuning(g) {
+  const u = g.upgrades;
+  g.engine = (1 + 0.08 * u.engine) * (1 + 0.05 * u.mass);
+  g.brakes = (1 + 0.08 * u.brakes) * (1 + 0.05 * u.mass);
+  g.topSpeed = 1 + 0.05 * u.topSpeed;
+  g.aero = 1 - 0.08 * u.aero;
+  g.steerLock = 1 + 0.06 * u.steerLock;
+  g.steerResponse = 1 + 0.10 * u.steerResponse;
+  g.grip = 1 + 0.06 * u.grip;
+  g.wheelbase = 1 - 0.05 * u.wheelbase;
+  return g;
+}
+
 function loadGarage() {
+  let saved = {};
   try {
-    return { ...GARAGE_DEFAULTS, ...(JSON.parse(localStorage.getItem('racer_garage')) || {}) };
+    saved = JSON.parse(localStorage.getItem(GARAGE_KEY)) || {};
   } catch (e) {
-    return { ...GARAGE_DEFAULTS };
+    saved = {};
   }
+  const g = { ...GARAGE_DEFAULTS, ...saved, upgrades: { ...GARAGE_DEFAULTS.upgrades, ...(saved.upgrades || {}) } };
+  return withTuning(g);
 }
 let garage = loadGarage();
 
@@ -552,10 +581,27 @@ function setTrack(l) {
   document.getElementById('msg').textContent = `${track.name}: drive to start your lap.`;
 }
 
+// Each player has a grid slot: 0 for the host, then 1, 2, 3 for the others.
+let gridSlot = 0;
+
+// Starting position for a slot: two abreast, one row behind the next, behind the start line.
+function gridPose(slot) {
+  const L = track.length;
+  const row = Math.floor(slot / 2);
+  const lane = slot % 2 === 0 ? -1 : 1;
+  const behind = 6 + row * 9;                         // metres behind the start line
+  const s = ((L - behind) % L + L) % L;
+  const i = Math.min(firstAtLeast(track.cum, s), track.pts.length - 2);
+  const p = track.pts[i], q = track.pts[i + 1];
+  const dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy) || 1;
+  return { x: p.x - dy / len * lane * 3, y: p.y + dx / len * lane * 3, h: Math.atan2(dy, dx) };
+}
+
 function reset() {
   if (!track) return;
-  const x = track.pts[0].x, y = track.pts[0].y;
-  car = { x, y, h: track.startH, vx: 0, vy: 0, steer: 0, v: 0, s: 0, prevS: 0, lapDist: 0,
+  const pose = gridPose(gridSlot);
+  const x = pose.x, y = pose.y;
+  car = { x, y, h: pose.h, vx: 0, vy: 0, steer: 0, v: 0, s: 0, prevS: 0, lapDist: 0,
           gx: x, gy: y, onRoad: true, onShoulder: false };
   running = false; clock = 0; lapStart = 0; laps = 0; lastLap = null;
   lapRec = []; lastRec = -1;
@@ -658,7 +704,7 @@ function update(dt) {
 
   // Turning rate from the steering, limited by grip. Past the grip limit the car turns less
   // than the wheels ask for, so it pushes wide instead of snapping round.
-  let yaw = u * Math.tan(car.steer) / WHEELBASE;
+  let yaw = u * Math.tan(car.steer) / (WHEELBASE * garage.wheelbase);
   const latAcc = Math.abs(u * yaw);
   if (latAcc > gMax) yaw *= gMax / latAcc;
 
@@ -677,6 +723,8 @@ function update(dt) {
 
   car.x += car.vx * dt;
   car.y += car.vy * dt;
+
+  resolveCollisions();
 
   // Walls: push the car back onto the shoulder, bounce it off, keep its momentum along the wall.
   frameImpact = 0;
@@ -755,10 +803,19 @@ function update(dt) {
     }
   }
 
+  // Wrong way: moving at a reasonable speed against the direction of the track.
+  const ti = Math.min(firstAtLeast(track.cum, car.s), track.pts.length - 2);
+  const tdx = track.pts[ti + 1].x - track.pts[ti].x, tdy = track.pts[ti + 1].y - track.pts[ti].y;
+  const trackLen = Math.hypot(tdx, tdy) || 1;
+  const alignment = (tdx * Math.cos(car.h) + tdy * Math.sin(car.h)) / trackLen;
+  car.wrongWay = speed > 5 && alignment < -0.5;
+
   car.onRoad = onRoad;
   car.onShoulder = onShoulder;
   car.throttle = inp.throttle;
   car.brake = inp.brake;
+  car.braking = inp.brake > 0.05;
+  car.reversing = car.v < -0.5;
 }
 
 // ---------- Ghost lap and delta ----------
@@ -1266,6 +1323,13 @@ function initGL() {
 }
 
 // The car is built around the origin at the height of the wheel centres, with the nose at -z.
+// Brake lights glow when braking; reverse lamps turn white when reversing.
+function setCarLights(group, braking, reversing) {
+  if (!group || !group.userData.brakeMat) return;
+  group.userData.brakeMat.color.setHex(braking ? 0xff2a1a : 0x5a1010);
+  group.userData.reverseMat.color.setHex(reversing ? 0xffffff : 0x444444);
+}
+
 function buildCar(colour, opacity, stripe = null) {
   const g = new THREE.Group();
   const transparent = opacity < 1;
@@ -1314,7 +1378,19 @@ function buildCar(colour, opacity, stripe = null) {
   // Headlight bars and tail light bars
   box(0.5, 0.1, 0.06, 0xfff6c8, -0.6, 0.4, -2.12);
   box(0.5, 0.1, 0.06, 0xfff6c8, 0.6, 0.4, -2.12);
-  box(1.6, 0.12, 0.06, 0xd01f1f, 0, 0.42, 2.12);
+  // Brake light bar (dim when off, bright when braking) and reverse lamps (dim, white when reversing)
+  const brakeMat = new THREE.MeshBasicMaterial({ color: 0x5a1010 });
+  const brakeBar = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.12, 0.06), brakeMat);
+  brakeBar.position.set(0, 0.42, 2.12);
+  const reverseMat = new THREE.MeshBasicMaterial({ color: 0x444444 });
+  for (const sx of [-0.35, 0.35]) {
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 0.06), reverseMat);
+    lamp.position.set(sx, 0.3, 2.12);
+    g.add(lamp);
+  }
+  g.add(brakeBar);
+  g.userData.brakeMat = brakeMat;
+  g.userData.reverseMat = reverseMat;
   // Exhausts
   const pipe = (x) => {
     const p = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.16, 10), mat(0x9a9a9a));
@@ -1543,6 +1619,7 @@ async function rebuildBuildings() {
   const key = track.key;
   buildingsFor = key;
   clearBuildings();
+  if (key === TRAINING_KEY) return;
   if (!buildingCache[key]) buildingCache[key] = loadStoredBuildings(key) || undefined;
   if (!buildingCache[key]) {
     setStatus('Loading buildings…');
@@ -1644,6 +1721,7 @@ function render3D(shakeX, shakeY) {
 
   carMesh.position.set(car.x, 0.35, -car.y);
   carMesh.rotation.y = car.h - Math.PI / 2;
+  setCarLights(carMesh, car.braking, car.reversing);
 
   // Ghost car (best lap), hidden when there is no ghost to show
   const gh = ghostNow();
@@ -1731,6 +1809,30 @@ function drawStreetLabels(W, H) {
   ctx.textAlign = 'left';
 }
 
+// Other players, drawn on the minimap in their car colour. Uses the same scale as drawMinimap.
+function drawMinimapOpponents(W, H) {
+  if (!track) return;
+  const S = MINIMAP_SIZE;
+  const x0 = W - S - MINIMAP_MARGIN, y0 = H - S - MINIMAP_MARGIN;
+  const b = track.bounds;
+  const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
+  const scale = (S - 24) / Math.max(b.maxX - b.minX, b.maxY - b.minY, 1);
+  const now = performance.now();
+  for (const id in MP.players) {
+    const p = MP.players[id];
+    if (now - p.seen > MP_STALE_MS) continue;
+    const px = x0 + S / 2 + (p.x - cx) * scale;
+    const py = y0 + S / 2 - (p.y - cy) * scale;
+    ctx.fillStyle = '#' + playerColour(id).toString(16).padStart(6, '0');
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(px, py, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+}
+
 function draw() {
   const W = cv.width, H = cv.height;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1753,6 +1855,7 @@ function draw() {
     renderTopDown(W, H, sx, sy);
   }
   drawMinimap(W, H);
+  drawMinimapOpponents(W, H);
   drawSpeedLines(W, H);
   drawSparks(frameDt);
   drawSpeedometer(W, H);
@@ -1795,6 +1898,7 @@ function hud() {
   }
   document.getElementById('msg').textContent = msg;
   document.getElementById('streetSign').textContent = car.street || 'Unnamed road';
+  document.getElementById('wrongWay').hidden = !car.wrongWay;
 }
 
 // ---------- Settings panel wiring ----------
@@ -2485,7 +2589,7 @@ function menuTrackList() {
     place: (a, b) => a.area.place.localeCompare(b.area.place),
   };
   const order = document.getElementById('menuSort').value;
-  return entries.sort(comparators[order] || comparators.score);
+  return [trainingEntry(), ...entries.sort(comparators[order] || comparators.score)];
 }
 
 function renderMenuCards() {
@@ -2591,6 +2695,16 @@ function toggleFavourite(key) {
 // Choosing a track loads it. Single player then starts the race; multiplayer stays on the
 // menu so the host can start a room with it.
 function chooseTrack(entry) {
+  if (entry.training) {
+    setTrack(entry.record);
+    if (menuTab === 'single') {
+      closeMenu();
+      startCountdown();
+    } else {
+      menuStatus('Training track ready.');
+    }
+    return;
+  }
   showArea(entry.areaKey);
   const idx = loops.findIndex(l => l.key === entry.record.key);
   if (idx < 0) { menuStatus('That track is not available right now.'); return; }
@@ -2671,10 +2785,11 @@ function leaveRoom() {
 }
 
 function addConnection(conn) {
+  if (MP.isHost) conn.slot = MP.conns.length + 1;      // the host itself is slot 0
   MP.conns.push(conn);
   const onReady = () => {
     // The host sends the track, so every player races the same loop.
-    if (MP.isHost && track && track.record) conn.send({ type: 'track', record: track.record });
+    if (MP.isHost && track && track.record) conn.send({ type: 'track', record: track.record, slot: conn.slot });
     if (MP.isHost) menuStatus(`Room ${MP.code}: ${MP.conns.length} player(s) connected.`);
   };
   // A connection can already be open by the time we hear about it, and then 'open' never fires.
@@ -2691,6 +2806,7 @@ function addConnection(conn) {
 
 function handleMessage(message, fromConn) {
   if (message.type === 'track' && !MP.isHost) {
+    gridSlot = message.slot || 0;
     setTrack(message.record);
     MP.players = {};
     closeMenu();
@@ -2706,11 +2822,38 @@ function handleMessage(message, fromConn) {
   }
 }
 
+// Other players' cars are solid. If they overlap ours, ours is pushed clear and loses speed.
+const CAR_RADIUS = 2.2;   // metres
+
+function resolveCollisions() {
+  const now = performance.now();
+  for (const id in MP.players) {
+    const p = MP.players[id];
+    if (now - p.seen > MP_STALE_MS) continue;
+    const dx = car.x - p.x, dy = car.y - p.y;
+    const d = Math.hypot(dx, dy);
+    const minDistance = 2 * CAR_RADIUS;
+    if (d === 0 || d >= minDistance) continue;
+    const nx = dx / d, ny = dy / d;
+    const overlap = minDistance - d;
+    car.x += nx * overlap;
+    car.y += ny * overlap;
+    // Speed into the other car (relative to its own motion) is lost in the bump.
+    const otherVx = p.v * Math.cos(p.h), otherVy = p.v * Math.sin(p.h);
+    const closing = (car.vx - otherVx) * nx + (car.vy - otherVy) * ny;
+    if (closing < 0) {
+      car.vx -= 1.3 * closing * nx;
+      car.vy -= 1.3 * closing * ny;
+    }
+  }
+}
+
 // Send this player's car position to everyone in the room, 10 times a second.
 setInterval(() => {
   if (!MP.peer || !track || paused || !car) return;
   const message = { type: 'state', id: MP.peer.id, x: car.x, y: car.y, h: car.h, v: car.v,
-                    paint: garage.paint, stripe: garage.stripe };
+                    paint: garage.paint, stripe: garage.stripe,
+                    braking: !!car.braking, reversing: !!car.reversing };
   for (const conn of MP.conns) if (conn.open) conn.send(message);
 }, MP_SEND_MS);
 
@@ -2741,6 +2884,7 @@ function updateRemoteCars() {
     // Ease towards the latest reported position and heading.
     mesh.position.x += (p.x - mesh.position.x) * 0.25;
     mesh.position.z += (-p.y - mesh.position.z) * 0.25;
+    setCarLights(mesh, !!p.braking, !!p.reversing);
     const targetRot = p.h - Math.PI / 2;
     let dRot = targetRot - mesh.rotation.y;
     dRot = Math.atan2(Math.sin(dRot), Math.cos(dRot));
@@ -2814,7 +2958,7 @@ function hostStart() {
   if (!MP.isHost) { menuStatus('Host a room first, then start the race.'); return; }
   for (const conn of MP.conns) {
     if (!conn.open) continue;
-    conn.send({ type: 'track', record: track.record });
+    conn.send({ type: 'track', record: track.record, slot: conn.slot });
     conn.send({ type: 'start' });
   }
   closeMenu();
@@ -2829,59 +2973,126 @@ function hostStart() {
 // Garage: paint and tuning for the player's car
 // ============================================================================
 
-// Each tuning control scales one part of the car. 1.0 is the standard car.
-const TUNING_CONTROLS = [
-  { key: 'engine', label: 'Engine power', hint: 'How hard the car pulls away from a standstill.' },
-  { key: 'topSpeed', label: 'Top speed', hint: 'How high the engine can push the car.' },
-  { key: 'brakes', label: 'Brakes', hint: 'How hard the brakes slow the car.' },
-  { key: 'aero', label: 'Aerodynamic drag', hint: 'Lower means less air resistance at speed.' },
-  { key: 'steerLock', label: 'Steering lock', hint: 'How far the front wheels turn.' },
-  { key: 'steerResponse', label: 'Steering response', hint: 'How quickly the wheel reacts to your input.' },
-  { key: 'grip', label: 'Tyre grip', hint: 'How hard the car can corner before it slides wide.' },
+// Every car starts as the same basic car. Points are spent to upgrade it.
+const UPGRADE_BUDGET = 12;    // points to spend in total
+const MAX_LEVEL = 4;          // most points in any one stat
+const UPGRADE_STATS = [
+  { key: 'engine', label: 'Engine power', hint: 'Pulls away harder from a standstill.' },
+  { key: 'topSpeed', label: 'Top speed', hint: 'The engine can push the car to a higher speed.' },
+  { key: 'brakes', label: 'Brakes', hint: 'Slows the car harder under braking.' },
+  { key: 'aero', label: 'Aerodynamics', hint: 'Less air resistance, so the car holds speed better.' },
+  { key: 'steerLock', label: 'Steering lock', hint: 'The front wheels turn further.' },
+  { key: 'steerResponse', label: 'Steering response', hint: 'The wheel reacts faster to your input.' },
+  { key: 'grip', label: 'Tyre grip', hint: 'Corners at higher speed before sliding wide.' },
+  { key: 'wheelbase', label: 'Short wheelbase', hint: 'Turns sharper, but is less stable at speed.' },
+  { key: 'mass', label: 'Light weight', hint: 'Stronger acceleration and braking.' },
 ];
 
-function buildTuningControls() {
+// The fixed training track: an oval of two straights joined by two half-circles, about 1.5 km round.
+const TRAINING_KEY = 'training';
+let trainingRecordCache = null;
+
+function trainingRecord() {
+  if (trainingRecordCache) return trainingRecordCache;
+  const straight = 500, radius = 80, step = 5;
+  const half = Math.round(Math.PI * radius / step);
+  const points = [];
+  // Top straight, right bend, bottom straight, left bend.
+  for (let i = 0; i <= straight / step; i++) points.push([-straight / 2 + i * step, radius]);
+  for (let i = 1; i <= half; i++) {
+    const a = Math.PI / 2 - Math.PI * i / half;
+    points.push([straight / 2 + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  for (let i = 0; i <= straight / step; i++) points.push([straight / 2 - i * step, -radius]);
+  for (let i = 1; i < half; i++) {
+    const a = -Math.PI / 2 - Math.PI * i / half;
+    points.push([-straight / 2 + radius * Math.cos(a), radius * Math.sin(a)]);
+  }
+  const length = points.reduce((sum, p, i) => {
+    if (i === 0) return 0;
+    return sum + Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]);
+  }, 0) + Math.hypot(points[0][0] - points[points.length - 1][0], points[0][1] - points[points.length - 1][1]);
+  trainingRecordCache = {
+    key: TRAINING_KEY,
+    name: 'Training oval',
+    score: 0,
+    length_km: Math.round(length / 10) / 100,
+    straights: 2,
+    corners: 2,
+    right_pct: 50,
+    segments: [],
+    streets: [],
+    // Metres to latitude and longitude, around the origin.
+    latlng: points.map(([x, y]) => [y / 110540, x / 111320]),
+  };
+  return trainingRecordCache;
+}
+
+// The training track as a list entry, shown first in the menu.
+function trainingEntry() {
+  return { areaKey: TRAINING_KEY, area: { place: 'Training track' }, record: trainingRecord(), training: true };
+}
+
+// Points spent so far, across all stats.
+function pointsSpent() {
+  return Object.values(garage.upgrades).reduce((sum, level) => sum + level, 0);
+}
+
+// Draws the point-buy list: each stat with its level, and +/- buttons.
+function renderUpgrades() {
   const box = document.getElementById('gTuning');
+  const spent = pointsSpent();
   box.innerHTML = '';
-  for (const control of TUNING_CONTROLS) {
+
+  const summary = document.createElement('p');
+  summary.textContent = `Points left: ${UPGRADE_BUDGET - spent} of ${UPGRADE_BUDGET}`;
+  box.appendChild(summary);
+
+  for (const stat of UPGRADE_STATS) {
+    const level = garage.upgrades[stat.key];
     const row = document.createElement('div');
-    row.className = 'tuning-row';
-    const label = document.createElement('label');
-    label.textContent = `${control.label}: `;
-    const value = document.createElement('span');
-    value.id = `t-value-${control.key}`;
-    label.appendChild(value);
-    const slider = document.createElement('input');
-    slider.type = 'range';
-    slider.min = '0.7';
-    slider.max = '1.3';
-    slider.step = '0.05';
-    slider.id = `t-${control.key}`;
-    slider.oninput = () => {
-      garage[control.key] = parseFloat(slider.value);
-      saveGarage();
-    };
+    row.className = 'upgrade-row';
+
+    const name = document.createElement('span');
+    name.textContent = `${stat.label}  ${'●'.repeat(level)}${'○'.repeat(MAX_LEVEL - level)}`;
+
+    const minus = document.createElement('button');
+    minus.textContent = '−';
+    minus.disabled = level === 0;
+    minus.onclick = () => changeUpgrade(stat.key, -1);
+
+    const plus = document.createElement('button');
+    plus.textContent = '+';
+    plus.disabled = level >= MAX_LEVEL || spent >= UPGRADE_BUDGET;
+    plus.onclick = () => changeUpgrade(stat.key, 1);
+
     const hint = document.createElement('span');
     hint.className = 'hint';
-    hint.textContent = control.hint;
-    row.append(label, slider, hint);
+    hint.textContent = stat.hint;
+
+    row.append(name, minus, plus, hint);
     box.appendChild(row);
   }
+}
+
+function changeUpgrade(key, delta) {
+  const next = garage.upgrades[key] + delta;
+  if (next < 0 || next > MAX_LEVEL) return;
+  if (delta > 0 && pointsSpent() >= UPGRADE_BUDGET) return;
+  garage.upgrades[key] = next;
+  saveGarage();
 }
 
 function syncGarageControls() {
   document.getElementById('gPaint').value = garage.paint;
   document.getElementById('gStripeOn').checked = !!garage.stripe;
   document.getElementById('gStripe').value = garage.stripeColour;
-  for (const control of TUNING_CONTROLS) {
-    const slider = document.getElementById(`t-${control.key}`);
-    slider.value = garage[control.key];
-    document.getElementById(`t-value-${control.key}`).textContent = `${Math.round(garage[control.key] * 100)}%`;
-  }
+  renderUpgrades();
 }
 
 function saveGarage() {
-  localStorage.setItem('racer_garage', JSON.stringify(garage));
+  garage = withTuning(garage);
+  localStorage.setItem(GARAGE_KEY, JSON.stringify(garage));
   syncGarageControls();
   applyGaragePaint();
 }
@@ -2907,7 +3118,6 @@ function closeGarage() {
 }
 
 function wireGarage() {
-  buildTuningControls();
   document.getElementById('tabGarage').onclick = openGarage;
   document.getElementById('garageBack').onclick = closeGarage;
   document.getElementById('gPaint').oninput = e => {
@@ -2924,7 +3134,7 @@ function wireGarage() {
     saveGarage();
   };
   document.getElementById('gReset').onclick = () => {
-    garage = { ...GARAGE_DEFAULTS };
+    garage = withTuning(JSON.parse(JSON.stringify(GARAGE_DEFAULTS)));
     saveGarage();
     closeGarage();
     openGarage();
@@ -2951,6 +3161,7 @@ document.getElementById('menuPlace').onkeydown = e => {
 };
 document.getElementById('menuRandom').onclick = () => runRandom();
 document.getElementById('menuClear').onclick = clearNonFavourites;
+document.getElementById('toTop').onclick = () => menuEls.root.scrollTo({ top: 0, behavior: 'smooth' });
 menuEls.favOnly.onchange = () => renderMenuCards();
 document.getElementById('menuSort').onchange = () => renderMenuCards();
 
