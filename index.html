@@ -318,6 +318,113 @@ const DRIVING = {
   WALL_SCRAPE_DAMPING: 6,
 };
 
+// ============================================================================
+// COLLISIONS
+// Cars are solid rigid bodies with mass, velocity and rotation. When two cars touch:
+//  - they push apart in proportion to their masses,
+//  - they exchange momentum along the contact normal (a bouncy hit),
+//  - they rub along the contact, which slows sideways motion (friction),
+//  - off-centre contact turns the car, because the impulse acts away from its centre.
+// Other players' positions are predicted forward from their last report. Each player's game
+// resolves its own car, and the other side does the same for theirs.
+// ============================================================================
+
+const COLLISION = {
+  CAR_RADIUS: 2.0,                // metres: the car's effective contact radius
+  CAR_BASE_MASS_KG: 1300,         // a standard car
+  MASS_REDUCTION_PER_LEVEL: 0.05, // each Light weight point removes this fraction of the mass
+  YAW_INERTIA: 2.4,               // moment of inertia per kg about the centre, roughly (L² + W²)/12
+  RESTITUTION: 0.3,               // bounciness: 0 = no bounce, 1 = perfectly elastic
+  FRICTION: 0.35,                 // rubbing friction between the two cars
+  CONTACT_OFFSET: 0.8,            // how far off-centre a side hit lands, as a fraction of the radius
+  PREDICTION_MAX_AGE: 0.25,       // seconds: how far ahead an opponent's position may be predicted
+  IMPACT_FULL_IMPULSE: 40000,     // impulse (N·s) that gives the full shake and sparks
+  IMPACT_MIN_STRENGTH: 0.05,      // below this strength there is no shake or sparks
+};
+const CAR_RADIUS = COLLISION.CAR_RADIUS;
+const CAR_BASE_MASS_KG = COLLISION.CAR_BASE_MASS_KG;
+const CAR_YAW_INERTIA = COLLISION.YAW_INERTIA;
+const RESTITUTION = COLLISION.RESTITUTION;
+const FRICTION = COLLISION.FRICTION;
+const CONTACT_OFFSET = COLLISION.CONTACT_OFFSET;
+const PREDICTION_MAX_AGE = COLLISION.PREDICTION_MAX_AGE;
+const IMPACT_FULL_IMPULSE = COLLISION.IMPACT_FULL_IMPULSE;
+const IMPACT_MIN_STRENGTH = COLLISION.IMPACT_MIN_STRENGTH;
+const MASS_REDUCTION_PER_LEVEL = COLLISION.MASS_REDUCTION_PER_LEVEL;
+
+// Cars are solid rigid bodies with mass, velocity and rotation. When two cars touch:
+//  - they push apart in proportion to their masses,
+//  - they exchange momentum along the contact normal (a bouncy hit, set by RESTITUTION),
+//  - they rub along the contact, which slows sideways motion (friction),
+//  - off-centre contact turns the car, because the impulse acts away from its centre.
+// Other players' positions are predicted forward from their last report, so the contact
+// happens where the other car really is. Each player's game resolves its own car.
+
+function carMassKg() {
+  return CAR_BASE_MASS_KG * (1 - MASS_REDUCTION_PER_LEVEL * garage.upgrades.mass);
+}
+
+function resolveCollisions() {
+  const now = performance.now();
+  for (const id in MP.players) {
+    const other = MP.players[id];
+    const age = Math.min(PREDICTION_MAX_AGE, (now - other.seen) / 1000);
+    if (age > MP_STALE_MS / 1000) continue;
+
+    // Predict where the other car is now, from its last report
+    const ox = other.x + other.v * Math.cos(other.h) * age;
+    const oy = other.y + other.v * Math.sin(other.h) * age;
+    const ovx = other.v * Math.cos(other.h), ovy = other.v * Math.sin(other.h);
+
+    const dx = car.x - ox, dy = car.y - oy;
+    const dist = Math.hypot(dx, dy);
+    const minDistance = 2 * CAR_RADIUS;
+    if (dist === 0 || dist >= minDistance) continue;
+
+    const nx = dx / dist, ny = dy / dist;            // contact normal, from the other car to ours
+    const tx = -ny, ty = nx;                         // contact tangent
+    const m1 = carMassKg(), m2 = other.mass || CAR_BASE_MASS_KG;
+    const invM = 1 / m1 + 1 / m2;
+
+    // Push apart, sharing the overlap by mass
+    const overlap = minDistance - dist;
+    car.x += nx * overlap * (m2 / (m1 + m2));
+    car.y += ny * overlap * (m2 / (m1 + m2));
+
+    // Relative velocity at the contact
+    const rvx = car.vx - ovx, rvy = car.vy - ovy;
+    const closing = rvx * nx + rvy * ny;
+    if (closing >= 0) continue;                      // already separating
+
+    // Normal impulse: the bounce
+    const jn = -(1 + RESTITUTION) * closing / invM;
+
+    // Friction impulse: the rubbing, limited by the normal impulse (Coulomb friction)
+    const slide = rvx * tx + rvy * ty;
+    let jt = -slide / invM;
+    const jtMax = FRICTION * jn;
+    jt = Math.max(-jtMax, Math.min(jtMax, jt));
+
+    // Apply to our car: the normal and friction impulses change our velocity
+    const Jx = jn * nx + jt * tx, Jy = jn * ny + jt * ty;
+    car.vx += Jx / m1;
+    car.vy += Jy / m1;
+
+    // Off-centre contact: the contact point is on our front or side, so the impulse turns us.
+    // Contact point relative to our centre, in our frame, from which side we were hit.
+    const fwdX = Math.cos(car.h), fwdY = Math.sin(car.h);
+    const side = -nx * (-fwdY) + -ny * fwdX;         // +1 if hit on our left, -1 if on our right
+    const rx = -nx * CAR_RADIUS + tx * (-side * CONTACT_OFFSET);
+    const ry = -ny * CAR_RADIUS + ty * (-side * 0.8);
+    const torque = rx * Jy - ry * Jx;                // z-component of r × J
+    car.spin = (car.spin || 0) + torque / (m1 * CAR_YAW_INERTIA);
+    // Feedback scales with the normal impulse, so a hard hit shakes the screen and throws sparks
+    const strength = Math.min(1, jn / IMPACT_FULL_IMPULSE);
+    if (strength > IMPACT_MIN_STRENGTH) triggerImpact(strength, car.x - nx * CAR_RADIUS, car.y - ny * CAR_RADIUS);
+  }
+}
+
+
 
 // ---------- Settings, saved between sessions ----------
 const DEFAULTS = {
@@ -2826,6 +2933,8 @@ const MP = {
   conns: [],      // open connections (the host has one per guest, guests have one to the host)
   players: {},    // latest state of every other player, by peer id
 };
+// ---------- Multiplayer settings ----------
+// Room codes are prefixed so they do not clash with other PeerJS apps.
 const MP_PREFIX = 'road-racer-';
 const MP_SEND_MS = 100;                 // positions are sent 10 times a second
 const MP_STALE_MS = 4000;               // players not heard from for this long are removed
@@ -2915,83 +3024,6 @@ function handleMessage(message, fromConn) {
       // The host passes each player's position on to everyone else.
       for (const conn of MP.conns) if (conn !== fromConn && conn.open) conn.send(message);
     }
-  }
-}
-
-// Cars are solid rigid bodies with mass, velocity and rotation. When two cars touch:
-//  - they push apart in proportion to their masses,
-//  - they exchange momentum along the contact normal (a bouncy hit, set by RESTITUTION),
-//  - they rub along the contact, which slows sideways motion (friction),
-//  - off-centre contact turns the car, because the impulse acts away from its centre.
-// Other players' positions are predicted forward from their last report, so the contact
-// happens where the other car really is. Each player's game resolves its own car.
-const CAR_RADIUS = 2.0;          // metres, the car's effective contact radius
-const CAR_BASE_MASS_KG = 1300;   // a standard car
-const CAR_YAW_INERTIA = 2.4;     // moment of inertia per kg, about the centre (roughly (L² + W²)/12)
-const RESTITUTION = 0.3;         // bounciness of a hit (0 = no bounce, 1 = perfectly elastic)
-const FRICTION = 0.35;           // rubbing friction between the two cars
-
-function carMassKg() {
-  return CAR_BASE_MASS_KG * (1 - 0.05 * garage.upgrades.mass);
-}
-
-function resolveCollisions() {
-  const now = performance.now();
-  for (const id in MP.players) {
-    const other = MP.players[id];
-    const age = Math.min(0.25, (now - other.seen) / 1000);
-    if (age > MP_STALE_MS / 1000) continue;
-
-    // Predict where the other car is now, from its last report
-    const ox = other.x + other.v * Math.cos(other.h) * age;
-    const oy = other.y + other.v * Math.sin(other.h) * age;
-    const ovx = other.v * Math.cos(other.h), ovy = other.v * Math.sin(other.h);
-
-    const dx = car.x - ox, dy = car.y - oy;
-    const dist = Math.hypot(dx, dy);
-    const minDistance = 2 * CAR_RADIUS;
-    if (dist === 0 || dist >= minDistance) continue;
-
-    const nx = dx / dist, ny = dy / dist;            // contact normal, from the other car to ours
-    const tx = -ny, ty = nx;                         // contact tangent
-    const m1 = carMassKg(), m2 = other.mass || CAR_BASE_MASS_KG;
-    const invM = 1 / m1 + 1 / m2;
-
-    // Push apart, sharing the overlap by mass
-    const overlap = minDistance - dist;
-    car.x += nx * overlap * (m2 / (m1 + m2));
-    car.y += ny * overlap * (m2 / (m1 + m2));
-
-    // Relative velocity at the contact
-    const rvx = car.vx - ovx, rvy = car.vy - ovy;
-    const closing = rvx * nx + rvy * ny;
-    if (closing >= 0) continue;                      // already separating
-
-    // Normal impulse: the bounce
-    const jn = -(1 + RESTITUTION) * closing / invM;
-
-    // Friction impulse: the rubbing, limited by the normal impulse (Coulomb friction)
-    const slide = rvx * tx + rvy * ty;
-    let jt = -slide / invM;
-    const jtMax = FRICTION * jn;
-    jt = Math.max(-jtMax, Math.min(jtMax, jt));
-
-    // Apply to our car: the normal and friction impulses change our velocity
-    const Jx = jn * nx + jt * tx, Jy = jn * ny + jt * ty;
-    car.vx += Jx / m1;
-    car.vy += Jy / m1;
-
-    // Off-centre contact: the contact point is on our front or side, so the impulse turns us.
-    // Contact point relative to our centre, in our frame, from which side we were hit.
-    const fwdX = Math.cos(car.h), fwdY = Math.sin(car.h);
-    const side = -nx * (-fwdY) + -ny * fwdX;         // +1 if hit on our left, -1 if on our right
-    const rx = -nx * CAR_RADIUS + tx * (-side * 0.8);
-    const ry = -ny * CAR_RADIUS + ty * (-side * 0.8);
-    const torque = rx * Jy - ry * Jx;                // z-component of r × J
-    car.spin = (car.spin || 0) + torque / (m1 * CAR_YAW_INERTIA);
-    // Feedback scales with the normal impulse, so a hard hit shakes the screen and throws sparks
-    const strength = Math.min(1, jn / 40000);
-    if (strength > 0.05) triggerImpact(strength, car.x - nx * CAR_RADIUS, car.y - ny * CAR_RADIUS);
   }
 }
 
