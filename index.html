@@ -12,6 +12,9 @@
   #hud summary { cursor: pointer; }
   .keyrow { display: flex; justify-content: space-between; gap: 8px; margin: 2px 0; }
   .keyrow button { min-width: 90px; }
+  #impact { position: absolute; top: 170px; left: 50%; transform: translateX(-50%); z-index: 2;
+            background: rgba(0,0,0,0.7); color: #ffd34d; font: bold 16px sans-serif; padding: 6px 14px;
+            border-radius: 6px; pointer-events: none; }
   #wrongWay { position: absolute; top: 120px; left: 50%; transform: translateX(-50%); z-index: 2;
               background: #d01f1f; color: #fff; font: bold 28px sans-serif; padding: 8px 24px; border-radius: 8px;
               box-shadow: 0 4px 14px rgba(0,0,0,0.6); letter-spacing: 2px; }
@@ -223,6 +226,7 @@
   </div>
 </div>
 <div id="wrongWay" hidden>WRONG WAY</div>
+<div id="impact" hidden></div>
 <div id="streetSign">Unnamed road</div>
 <div id="startLights" hidden>
   <div class="lamp-row">
@@ -773,7 +777,7 @@ function update(dt) {
   car.x += car.vx * dt;
   car.y += car.vy * dt;
 
-  resolveCollisions();
+  resolveCollisions(dt);
 
   // Walls: push the car back onto the shoulder, bounce it off, keep its momentum along the wall.
   frameImpact = 0;
@@ -1947,6 +1951,12 @@ function hud() {
   }
   document.getElementById('msg').textContent = msg;
   document.getElementById('streetSign').textContent = car.street || 'Unnamed road';
+  const impactBox = document.getElementById('impact');
+  if (impactBox) {
+    const recent = lastImpact && performance.now() - lastImpact.time < 2500;
+    impactBox.hidden = !recent;
+    if (recent) impactBox.textContent = `Impact: ${Math.round(lastImpact.kn)} kN at ${Math.round(lastImpact.kmh)} km/h`;
+  }
   const wrongWayBanner = document.getElementById('wrongWay');
   if (wrongWayBanner) wrongWayBanner.hidden = !car.wrongWay;
 }
@@ -2878,29 +2888,56 @@ function handleMessage(message, fromConn) {
   }
 }
 
-// Other players' cars are solid. If they overlap ours, ours is pushed clear and loses speed.
-const CAR_RADIUS = 2.2;   // metres
+// Cars are solid and have mass. When two cars touch, they push each other apart and exchange
+// momentum, so a fast hit transfers more force than a gentle one. Each player's game resolves
+// its own car; the other side does the same for theirs, so both results agree.
+const CAR_RADIUS = 2.2;          // metres
+const CAR_BASE_MASS_KG = 1300;   // a standard car
+const RESTITUTION = 0.35;        // how bouncy a hit is (0 = dead stop, 1 = perfect bounce)
+const FULL_IMPACT_KN = 60;       // a hit of this many kilonewtons gives full shake and sparks
 
-function resolveCollisions() {
+function carMassKg() {
+  return CAR_BASE_MASS_KG * (1 - 0.05 * garage.upgrades.mass);
+}
+
+let lastImpact = null;           // { kn, kmh, time } for the on-screen readout
+
+function resolveCollisions(dt) {
   const now = performance.now();
   for (const id in MP.players) {
-    const p = MP.players[id];
-    if (now - p.seen > MP_STALE_MS) continue;
-    const dx = car.x - p.x, dy = car.y - p.y;
-    const d = Math.hypot(dx, dy);
+    const other = MP.players[id];
+    if (now - other.seen > MP_STALE_MS) continue;
+
+    const dx = car.x - other.x, dy = car.y - other.y;
+    const dist = Math.hypot(dx, dy);
     const minDistance = 2 * CAR_RADIUS;
-    if (d === 0 || d >= minDistance) continue;
-    const nx = dx / d, ny = dy / d;
-    const overlap = minDistance - d;
-    car.x += nx * overlap;
-    car.y += ny * overlap;
-    // Speed into the other car (relative to its own motion) is lost in the bump.
-    const otherVx = p.v * Math.cos(p.h), otherVy = p.v * Math.sin(p.h);
-    const closing = (car.vx - otherVx) * nx + (car.vy - otherVy) * ny;
-    if (closing < 0) {
-      car.vx -= 1.3 * closing * nx;
-      car.vy -= 1.3 * closing * ny;
-    }
+    if (dist === 0 || dist >= minDistance) continue;
+
+    const nx = dx / dist, ny = dy / dist;           // normal, pointing from the other car to ours
+    const m1 = carMassKg(), m2 = other.mass || CAR_BASE_MASS_KG;
+
+    // Separate the cars: our share of the overlap, weighted by mass
+    const overlap = minDistance - dist;
+    const share = m2 / (m1 + m2);
+    car.x += nx * overlap * share;
+    car.y += ny * overlap * share;
+
+    // Velocities: our car and theirs, from speed and heading
+    const otherVx = other.v * Math.cos(other.h), otherVy = other.v * Math.sin(other.h);
+    const relative = (car.vx - otherVx) * nx + (car.vy - otherVy) * ny;   // closing speed along the normal
+    if (relative >= 0) continue;                                            // already moving apart
+
+    // Impulse from the standard two-body collision formula
+    const impulse = -(1 + RESTITUTION) * relative / (1 / m1 + 1 / m2);
+    car.vx += (impulse / m1) * nx;
+    car.vy += (impulse / m1) * ny;
+
+    // Force = impulse spread over the time step (kilonewtons), used for feedback
+    const forceKn = (impulse / Math.max(dt, 1e-3)) / 1000;
+    const kmh = Math.hypot(car.vx - otherVx, car.vy - otherVy) * 3.6;
+    lastImpact = { kn: forceKn, kmh, time: now };
+    const strength = Math.min(1, forceKn / FULL_IMPACT_KN);
+    triggerImpact(Math.max(0.2, strength), car.x - nx * CAR_RADIUS, car.y - ny * CAR_RADIUS);
   }
 }
 
@@ -2909,7 +2946,7 @@ setInterval(() => {
   if (!MP.peer || !track || paused || !car) return;
   const message = { type: 'state', id: MP.peer.id, x: car.x, y: car.y, h: car.h, v: car.v,
                     paint: garage.paint, stripe: garage.stripe,
-                    braking: !!car.braking, reversing: !!car.reversing };
+                    braking: !!car.braking, reversing: !!car.reversing, mass: carMassKg() };
   for (const conn of MP.conns) if (conn.open) conn.send(message);
 }, MP_SEND_MS);
 
