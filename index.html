@@ -1,5 +1,6 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Road Racer</title>
+<link rel="icon" href="favicon.ico" type="image/x-icon">
 <style>
   body { margin: 0; background: #2e3b2e; color: #eee; font-family: sans-serif; overflow: hidden; }
   canvas { position: absolute; top: 0; left: 0; display: block; }
@@ -209,6 +210,7 @@
     <main class="garage-right" id="gTuning"></main>
   </div>
 </div>
+<div id="wrongWay" hidden>WRONG WAY</div>
 <div id="streetSign">Unnamed road</div>
 <div id="startLights" hidden>
   <div class="lamp-row">
@@ -1933,7 +1935,8 @@ function hud() {
   }
   document.getElementById('msg').textContent = msg;
   document.getElementById('streetSign').textContent = car.street || 'Unnamed road';
-  document.getElementById('wrongWay').hidden = !car.wrongWay;
+  const wrongWayBanner = document.getElementById('wrongWay');
+  if (wrongWayBanner) wrongWayBanner.hidden = !car.wrongWay;
 }
 
 // ---------- Settings panel wiring ----------
@@ -2004,7 +2007,13 @@ function frame(t) {
     updateAudio();
   }
   draw();
-  if (track && car) hud();
+  if (track && car) {
+    try {
+      hud();
+    } catch (err) {
+      console.error('HUD update failed:', err);
+    }
+  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
