@@ -90,6 +90,22 @@
   .stat-buttons { grid-column: 1 / -1; justify-self: end; display: flex; gap: 6px; }
   .stat-buttons button { width: 34px; height: 30px; font-size: 18px; }
   .danger { background: #5a2a2a !important; }
+  .track-line { margin: 0; font-weight: bold; }
+  .steps { margin: 4px 0 0; padding-left: 22px; font-size: 14px; opacity: 0.6; }
+  .steps li.done { opacity: 1; color: #7fd3ff; }
+  .room-controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; width: 100%; }
+  .lobby { width: 100%; background: #1b232b; border-radius: 10px; padding: 14px; }
+  .lobby-head { display: flex; gap: 10px; align-items: baseline; font-size: 14px; }
+  .lobby-head strong { font-size: 22px; letter-spacing: 3px; }
+  .lobby-players { list-style: none; padding: 0; margin: 12px 0; }
+  .lobby-players li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #26313b; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; }
+  .player-name { flex: 1; }
+  .status { font-size: 13px; opacity: 0.6; }
+  .status.ready { color: #34d058; opacity: 1; font-weight: bold; }
+  .lobby-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .lobby-waiting { flex: 1; font-size: 13px; opacity: 0.8; }
+  #mpReady.is-ready { background: #34d058; color: #06210f; font-weight: bold; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
   .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
   .card:hover { border-color: #4ab3ff; }
@@ -179,12 +195,30 @@
     </label>
   </section>
   <section id="multiPanel" class="multi-panel" hidden>
-    <button id="mpHost">Host this track</button>
-    <button id="mpStart">Start race</button>
-    <span>or join with a code:</span>
-    <input id="mpCode" placeholder="Room code" maxlength="5">
-    <button id="mpJoin">Join</button>
-    <button id="mpLeave">Leave room</button>
+    <p id="trackLine" class="track-line"></p>
+    <ol class="steps">
+      <li id="step1">Pick a track below</li>
+      <li id="step2">Host a room, or join one with its code</li>
+      <li id="step3">Everyone presses Ready, and the race starts</li>
+    </ol>
+    <div class="room-controls">
+      <button id="mpHost">Host a room</button>
+      <input id="mpCode" placeholder="Room code" maxlength="5">
+      <button id="mpJoin">Join</button>
+    </div>
+    <div id="lobby" class="lobby" hidden>
+      <div class="lobby-head">
+        <span>Room</span>
+        <strong id="lobbyCode"></strong>
+      </div>
+      <ul id="lobbyPlayers" class="lobby-players"></ul>
+      <div class="lobby-actions">
+        <button id="mpReady">I'm ready</button>
+        <button id="mpStartRace" hidden>Start race</button>
+        <span id="lobbyWaiting" class="lobby-waiting"></span>
+        <button id="mpLeave">Leave room</button>
+      </div>
+    </div>
   </section>
   <div id="menuStatus" class="menu-status"></div>
   <div id="placePicker" class="place-picker" hidden></div>
@@ -333,13 +367,14 @@ const COLLISION = {
   CAR_RADIUS: 2.0,                // metres: the car's effective contact radius
   CAR_BASE_MASS_KG: 1300,         // a standard car
   MASS_REDUCTION_PER_LEVEL: 0.05, // each Light weight point removes this fraction of the mass
-  YAW_INERTIA: 2.4,               // moment of inertia per kg about the centre, roughly (L² + W²)/12
+  YAW_INERTIA: 4.5,               // moment of inertia per kg about the centre, roughly (L² + W²)/12
   RESTITUTION: 0.3,               // bounciness: 0 = no bounce, 1 = perfectly elastic
   FRICTION: 0.35,                 // rubbing friction between the two cars
-  CONTACT_OFFSET: 0.8,            // how far off-centre a side hit lands, as a fraction of the radius
+  CONTACT_OFFSET: 0.4,            // how far off-centre a side hit lands, as a fraction of the radius
   PREDICTION_MAX_AGE: 0.25,       // seconds: how far ahead an opponent's position may be predicted
   IMPACT_FULL_IMPULSE: 40000,     // impulse (N·s) that gives the full shake and sparks
   IMPACT_MIN_STRENGTH: 0.05,      // below this strength there is no shake or sparks
+  MAX_SPIN: 1.0,                  // rad/s: the most a collision can make the car turn
 };
 const CAR_RADIUS = COLLISION.CAR_RADIUS;
 const CAR_BASE_MASS_KG = COLLISION.CAR_BASE_MASS_KG;
@@ -418,6 +453,7 @@ function resolveCollisions() {
     const ry = -ny * CAR_RADIUS + ty * (-side * 0.8);
     const torque = rx * Jy - ry * Jx;                // z-component of r × J
     car.spin = (car.spin || 0) + torque / (m1 * CAR_YAW_INERTIA);
+    car.spin = Math.max(-COLLISION.MAX_SPIN, Math.min(COLLISION.MAX_SPIN, car.spin));
     // Feedback scales with the normal impulse, so a hard hit shakes the screen and throws sparks
     const strength = Math.min(1, jn / IMPACT_FULL_IMPULSE);
     if (strength > IMPACT_MIN_STRENGTH) triggerImpact(strength, car.x - nx * CAR_RADIUS, car.y - ny * CAR_RADIUS);
@@ -464,7 +500,7 @@ addEventListener('keydown', e => {
   }
   keys[e.code] = true;
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
-  if (keyDown('restart') && track && !e.repeat) reset();
+  if (keyDown('restart') && track && !e.repeat && !inMultiplayerRoom()) reset();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 function keyDown(action) { return settings.keys[action].some(c => keys[c]); }
@@ -597,7 +633,7 @@ function loadList(items) {
   sel.onchange = () => setTrack(loops[sel.value]);
   setTrack(items[0]);
   document.getElementById('restart').disabled = false;
-  document.getElementById('restart').onclick = reset;
+  document.getElementById('restart').onclick = () => { if (!inMultiplayerRoom()) reset(); };
 }
 
 // ---------- Geometry helpers ----------
@@ -2761,6 +2797,7 @@ function openMenu() {
   menuEls.root.hidden = false;
   refreshPaused();
   renderMenuCards();
+  renderLobby();
 }
 
 function closeMenu() {
@@ -2898,13 +2935,19 @@ function toggleFavourite(key) {
 // Choosing a track loads it. Single player then starts the race; multiplayer stays on the
 // menu so the host can start a room with it.
 function chooseTrack(entry) {
+  if (MP.code !== null && !MP.isHost) {
+    menuStatus('Only the host can choose the track. Ask them to change it.');
+    return;
+  }
   if (entry.training) {
     setTrack(entry.record);
     if (menuTab === 'single') {
       closeMenu();
       startCountdown();
     } else {
-      menuStatus('Training track ready.');
+      if (MP.isHost && MP.peer) broadcastTrack();
+      renderLobby();
+      menuStatus('Training track selected.');
     }
     return;
   }
@@ -2917,28 +2960,34 @@ function chooseTrack(entry) {
     closeMenu();
     startCountdown();
   } else {
-    menuStatus(`Track ready: ${loops[idx].name}. Host a room, or share your code.`);
+    if (MP.isHost && MP.peer) broadcastTrack();
+    renderLobby();
+    menuStatus(`Track selected: ${loops[idx].name}.`);
   }
 }
 
 // ============================================================================
-// Multiplayer: browsers connect directly (WebRTC) through PeerJS's public
-// introduction service. The host relays positions between players.
+// MULTIPLAYER
+// Browsers connect directly (WebRTC) through PeerJS's public introduction service.
+// The host relays positions between players and runs the lobby: everyone joins, everyone
+// presses Ready, and the race starts once every player is ready.
 // ============================================================================
+
+const MP_PREFIX = 'road-racer-';      // room codes carry this prefix, so they do not clash with other apps
+const MP_SEND_MS = 100;               // positions are sent 10 times a second
+const MP_STALE_MS = 4000;             // players not heard from for this long are removed
+const PLAYER_COLOURS = [0x3fa9f5, 0xf5a623, 0x7ed321, 0xbd10e0, 0x50e3c2, 0xf8e71c];
 
 const MP = {
   peer: null,
   isHost: false,
-  code: null,
-  conns: [],      // open connections (the host has one per guest, guests have one to the host)
-  players: {},    // latest state of every other player, by peer id
+  code: null,         // the room code, or null when not in a room
+  conns: [],          // host: one per guest. guest: one, to the host
+  players: {},        // latest position of every other player, by peer id
+  roster: {},         // host only: { peerId: { slot, ready } }
+  lobby: null,        // the lobby as last reported by the host
+  myReady: false,
 };
-// ---------- Multiplayer settings ----------
-// Room codes are prefixed so they do not clash with other PeerJS apps.
-const MP_PREFIX = 'road-racer-';
-const MP_SEND_MS = 100;                 // positions are sent 10 times a second
-const MP_STALE_MS = 4000;               // players not heard from for this long are removed
-const PLAYER_COLOURS = [0x3fa9f5, 0xf5a623, 0x7ed321, 0xbd10e0, 0x50e3c2, 0xf8e71c];
 
 function randomRoomCode() {
   const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';   // no look-alike characters (I, O, 0, 1)
@@ -2953,86 +3002,262 @@ function multiplayerAvailable() {
   return false;
 }
 
+function myId() { return MP.peer ? MP.peer.id : null; }
+function inMultiplayerRoom() { return MP.code !== null; }
+function playerName(slot) { return slot === 0 ? 'Host' : `Player ${slot + 1}`; }
+
+// ---------- Rooms ----------
+
 function hostRoom() {
   if (!track) { menuStatus('Choose a track first.'); return; }
   if (!multiplayerAvailable()) return;
-  leaveRoom();
+  leaveRoom(true);
   MP.isHost = true;
   MP.code = randomRoomCode();
   MP.peer = new Peer(MP_PREFIX + MP.code);
-  MP.peer.on('open', () => menuStatus(`Hosting room ${MP.code}. Share this code with your friends.`));
-  MP.peer.on('connection', conn => addConnection(conn));
+  MP.peer.on('open', () => {
+    MP.roster = { [MP.peer.id]: { slot: 0, ready: false } };
+    menuStatus(`Room ${MP.code} is open. Share the code with your friends.`);
+    broadcastLobby();
+  });
+  MP.peer.on('connection', conn => acceptGuest(conn));
   MP.peer.on('error', err => menuStatus(`Multiplayer error: ${err.type}`));
 }
 
 function joinRoom(code) {
   if (!multiplayerAvailable()) return;
-  leaveRoom();
+  const clean = code.trim().toUpperCase();
+  if (!clean) { menuStatus('Enter the room code first.'); return; }
+  leaveRoom(true);
   MP.isHost = false;
-  MP.code = code.trim().toUpperCase();
-  if (!MP.code) { menuStatus('Enter a room code first.'); return; }
+  MP.code = clean;
   MP.peer = new Peer();
   MP.peer.on('open', () => {
-    addConnection(MP.peer.connect(MP_PREFIX + MP.code, { reliable: true }));
-    menuStatus(`Joining room ${MP.code}…`);
+    attachConnection(MP.peer.connect(MP_PREFIX + clean, { reliable: true }));
+    menuStatus(`Joining room ${clean}…`);
   });
-  MP.peer.on('error', err => menuStatus(`Could not join room ${MP.code}: ${err.type}`));
+  MP.peer.on('error', err => menuStatus(`Could not join room ${clean} (${err.type}). Check the code.`));
 }
 
-function leaveRoom() {
+function leaveRoom(silent) {
+  const wasInRoom = MP.code !== null;
   for (const conn of MP.conns) conn.close();
   MP.conns = [];
   if (MP.peer) MP.peer.destroy();
   MP.peer = null;
-  MP.players = {};
-  if (MP.code) menuStatus('Left the room.');
+  MP.isHost = false;
   MP.code = null;
+  MP.players = {};
+  MP.roster = {};
+  MP.lobby = null;
+  MP.myReady = false;
+  if (wasInRoom && !silent) menuStatus('You left the room.');
+  renderLobby();
 }
 
-function addConnection(conn) {
-  if (MP.isHost) conn.slot = MP.conns.length + 1;      // the host itself is slot 0
+// The host accepts a new player: gives them the next grid slot and adds them to the lobby.
+function acceptGuest(conn) {
+  const taken = Object.values(MP.roster).map(r => r.slot);
+  let slot = 1;
+  while (taken.includes(slot)) slot++;
+  conn.slot = slot;
+  MP.roster[conn.peer] = { slot, ready: false };
+  attachConnection(conn);
+}
+
+function attachConnection(conn) {
   MP.conns.push(conn);
-  const onReady = () => {
-    // The host sends the track, so every player races the same loop.
-    if (MP.isHost && track && track.record) conn.send({ type: 'track', record: track.record, slot: conn.slot });
-    if (MP.isHost) menuStatus(`Room ${MP.code}: ${MP.conns.length} player(s) connected.`);
-  };
-  // A connection can already be open by the time we hear about it, and then 'open' never fires.
-  if (conn.open) onReady();
-  else conn.on('open', onReady);
-  conn.on('error', err => menuStatus(`Connection problem: ${err.type || err.message || err}`));
+  const onOpen = () => { if (MP.isHost) sendJoined(conn); };
+  if (conn.open) onOpen(); else conn.on('open', onOpen);
   conn.on('data', message => handleMessage(message, conn));
-  conn.on('close', () => {
-    MP.conns = MP.conns.filter(c => c !== conn);
-    delete MP.players[conn.peer];
-    if (MP.isHost) menuStatus(`Room ${MP.code}: ${MP.conns.length} player(s) connected.`);
-  });
+  conn.on('close', () => onConnectionClosed(conn));
+  conn.on('error', err => menuStatus(`Connection problem: ${err.type || err}`));
 }
 
-function handleMessage(message, fromConn) {
-  if (message.type === 'track' && !MP.isHost) {
-    gridSlot = message.slot || 0;
-    setTrack(message.record);
-    MP.players = {};
-    closeMenu();
-  } else if (message.type === 'start' && !MP.isHost) {
-    if (!menuEls.root.hidden) closeMenu();
-    startCountdown();
-  } else if (message.type === 'state') {
-    MP.players[message.id] = { ...message, seen: performance.now() };
-    if (MP.isHost) {
-      // The host passes each player's position on to everyone else.
-      for (const conn of MP.conns) if (conn !== fromConn && conn.open) conn.send(message);
-    }
+function onConnectionClosed(conn) {
+  MP.conns = MP.conns.filter(c => c !== conn);
+  delete MP.players[conn.peer];
+  if (MP.isHost) {
+    delete MP.roster[conn.peer];
+    menuStatus(`${playerName(conn.slot)} left the room.`);
+    broadcastLobby();
+  } else if (MP.code !== null) {
+    menuStatus('The host left the room.');
+    leaveRoom(true);
   }
 }
 
+// ---------- Messages ----------
+
+function sendJoined(conn) {
+  conn.send({ type: 'joined', slot: conn.slot, record: track.record });
+  broadcastLobby();
+}
+
+function handleMessage(message, conn) {
+  switch (message.type) {
+    case 'joined':                       // guest: the host has accepted us and sent the track
+      gridSlot = message.slot;
+      MP.myReady = false;
+      setTrack(message.record);
+      break;
+    case 'track':                        // guest: the host chose a different track
+      gridSlot = message.slot ?? gridSlot;
+      MP.myReady = false;
+      setTrack(message.record);
+      break;
+    case 'lobby':                        // guest: the lobby changed
+      MP.lobby = message;
+      break;
+    case 'ready':                        // host: a guest pressed or released Ready
+      if (MP.isHost && MP.roster[conn.peer]) {
+        MP.roster[conn.peer].ready = !!message.ready;
+        broadcastLobby();
+      }
+      break;
+    case 'start':                        // guest: everyone is ready, the race begins
+      beginRaceForEveryone();
+      break;
+    case 'state':                        // anyone: another player's position
+      MP.players[message.id] = { ...message, seen: performance.now() };
+      if (MP.isHost) for (const c of MP.conns) if (c !== conn && c.open) c.send(message);
+      break;
+  }
+  renderLobby();
+}
+
+// ---------- Lobby and ready check ----------
+
+function lobbyState() {
+  return {
+    type: 'lobby',
+    players: Object.entries(MP.roster)
+      .map(([id, r]) => ({ id, slot: r.slot, ready: r.ready }))
+      .sort((a, b) => a.slot - b.slot),
+  };
+}
+
+// The host tells everyone who is in the room and who is ready.
+function broadcastLobby() {
+  if (!MP.isHost || !MP.peer) return;
+  MP.lobby = lobbyState();
+  for (const c of MP.conns) if (c.open) c.send(MP.lobby);
+  renderLobby();
+}
+
+// The host sends a new track to everyone, and every player must press Ready again.
+function broadcastTrack() {
+  for (const c of MP.conns) if (c.open) c.send({ type: 'track', record: track.record, slot: c.slot });
+  for (const id in MP.roster) MP.roster[id].ready = false;
+  MP.myReady = false;
+  broadcastLobby();
+}
+
+function toggleReady() {
+  if (MP.code === null || !track || MP.isHost) return;   // the host starts the race instead
+  MP.myReady = !MP.myReady;
+  for (const c of MP.conns) if (c.open) c.send({ type: 'ready', ready: MP.myReady });
+  renderLobby();
+}
+
+// The host can start once at least one other player has joined, and every one of them is ready.
+function canHostStart() {
+  if (!MP.isHost || track === null) return false;
+  const guests = Object.values(MP.roster).filter(r => r.slot !== 0);
+  return guests.length >= 1 && guests.every(r => r.ready);
+}
+
+
+// The host starts the race for everyone, then resets the ready check for the next one.
+function hostStartRace() {
+  if (!canHostStart()) return;
+  for (const c of MP.conns) if (c.open) c.send({ type: 'start' });
+  for (const id in MP.roster) MP.roster[id].ready = false;
+  MP.myReady = false;
+  broadcastLobby();
+  beginRaceForEveryone();
+}
+
+function beginRaceForEveryone() {
+  if (!track) return;
+  MP.myReady = false;
+  closeMenu();
+  startCountdown();
+}
+
+// ---------- Lobby display ----------
+
+function renderLobby() {
+  const inRoom = MP.code !== null;
+  document.getElementById('trackLine').textContent = track
+    ? `Track: ${track.name}`
+    : 'Track: none yet. Pick a card below.';
+  document.getElementById('lobby').hidden = !inRoom;
+  document.getElementById('restart').hidden = inRoom;
+  document.getElementById('mpHost').disabled = inRoom || !track;
+  document.getElementById('mpCode').disabled = inRoom;
+  document.getElementById('mpJoin').disabled = inRoom;
+  document.getElementById('step1').classList.toggle('done', !!track);
+  document.getElementById('step2').classList.toggle('done', inRoom);
+  if (!inRoom) return;
+
+  const lobby = MP.lobby || { players: [] };
+  const everyoneReady = lobby.players.length > 0 && lobby.players.every(p => p.ready);
+  document.getElementById('step3').classList.toggle('done', everyoneReady);
+  document.getElementById('lobbyCode').textContent = MP.code;
+
+  const list = document.getElementById('lobbyPlayers');
+  list.innerHTML = '';
+  for (const p of lobby.players) {
+    const li = document.createElement('li');
+    const dot = document.createElement('span');
+    dot.className = 'dot';
+    dot.style.background = '#' + playerColour(p.id).toString(16).padStart(6, '0');
+    const name = document.createElement('span');
+    name.className = 'player-name';
+    name.textContent = playerName(p.slot) + (p.id === myId() ? ' (you)' : '');
+    const status = document.createElement('span');
+    status.className = p.ready ? 'status ready' : 'status';
+    status.textContent = p.ready ? 'Ready' : 'Not ready';
+    li.append(dot, name, status);
+    list.appendChild(li);
+  }
+
+  const readyButton = document.getElementById('mpReady');
+  const startButton = document.getElementById('mpStartRace');
+  readyButton.hidden = MP.isHost;
+  startButton.hidden = !MP.isHost;
+  startButton.disabled = !canHostStart();
+  readyButton.textContent = MP.myReady ? 'Not ready' : "I'm ready";
+  readyButton.classList.toggle('is-ready', MP.myReady);
+  readyButton.disabled = !track;
+
+  const others = lobby.players.length - 1;
+  let waiting;
+  if (MP.isHost) {
+    const notReady = lobby.players.filter(p => p.slot !== 0 && !p.ready).length;
+    if (others < 1) waiting = 'Waiting for another player to join. Share the room code.';
+    else if (notReady > 0) waiting = `Waiting for ${notReady} player${notReady === 1 ? '' : 's'} to press Ready.`;
+    else waiting = 'Everyone is ready. Press Start race.';
+  } else {
+    waiting = everyoneReady
+      ? 'Everyone is ready. The race is starting…'
+      : 'Press Ready when you are set. The host starts the race.';
+  }
+  document.getElementById('lobbyWaiting').textContent = waiting;
+}
+
+// ---------- Positions ----------
+
 // Send this player's car position to everyone in the room, 10 times a second.
+// Positions are sent in the lobby too, so players can see each other before the race.
 setInterval(() => {
-  if (!MP.peer || !track || paused || !car) return;
-  const message = { type: 'state', id: MP.peer.id, x: car.x, y: car.y, h: car.h, v: car.v,
-                    paint: garage.paint, stripe: garage.stripe,
-                    braking: !!car.braking, reversing: !!car.reversing, mass: carMassKg() };
+  if (!MP.peer || !track || !car) return;
+  const message = {
+    type: 'state', id: MP.peer.id, x: car.x, y: car.y, h: car.h, v: car.v,
+    paint: garage.paint, stripe: garage.stripe,
+    braking: !!car.braking, reversing: !!car.reversing, mass: carMassKg(),
+  };
   for (const conn of MP.conns) if (conn.open) conn.send(message);
 }, MP_SEND_MS);
 
@@ -3133,17 +3358,6 @@ function updateCountdown() {
   }, GO_VISIBLE_MS);
 }
 
-function hostStart() {
-  if (!track) { menuStatus('Choose a track first.'); return; }
-  if (!MP.isHost) { menuStatus('Host a room first, then start the race.'); return; }
-  for (const conn of MP.conns) {
-    if (!conn.open) continue;
-    conn.send({ type: 'track', record: track.record, slot: conn.slot });
-    conn.send({ type: 'start' });
-  }
-  closeMenu();
-  startCountdown();
-}
 
 // ============================================================================
 // Wiring
@@ -3539,8 +3753,9 @@ document.getElementById('openMenu').onclick = openMenu;
 
 document.getElementById('mpHost').onclick = hostRoom;
 document.getElementById('mpJoin').onclick = () => joinRoom(document.getElementById('mpCode').value);
-document.getElementById('mpLeave').onclick = leaveRoom;
-document.getElementById('mpStart').onclick = hostStart;
+document.getElementById('mpLeave').onclick = () => leaveRoom();
+document.getElementById('mpReady').onclick = toggleReady;
+document.getElementById('mpStartRace').onclick = hostStartRace;
 
 // Removes everything the game has saved in this browser. Nothing is kept on any server.
 document.getElementById('clearData').onclick = () => {
