@@ -1908,6 +1908,85 @@ function footprintTouchesTrack(pts, tg) {
   return false;
 }
 
+// ---------- Building trimming ----------
+// A building is cut back by the road and its shoulder, so the shoulder shows in full.
+// The part outside that zone is kept. Uses the polygon-clipping library, loaded with the page.
+
+function circlePolygon(c, r) {
+  const ring = [];
+  for (let k = 0; k < 12; k++) {
+    const a = (k / 12) * Math.PI * 2;
+    ring.push([c.x + Math.cos(a) * r, c.y + Math.sin(a) * r]);
+  }
+  ring.push(ring[0]);
+  return [ring];
+}
+
+function segmentPolygon(a, b, r) {
+  const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
+  if (len < 1e-6) return null;
+  const nx = -dy / len * r, ny = dx / len * r;
+  const ring = [
+    [a.x + nx, a.y + ny], [b.x + nx, b.y + ny],
+    [b.x - nx, b.y - ny], [a.x - nx, a.y - ny],
+    [a.x + nx, a.y + ny],
+  ];
+  return [ring];
+}
+
+// Converts one clipped polygon (outer ring then holes) into vectors, with its centre.
+function polygonToPart(poly) {
+  const toVectors = ring => ring.slice(0, -1).map(([x, y]) => new THREE.Vector2(x, y));
+  const outer = toVectors(poly[0]);
+  let cx = 0, cy = 0;
+  for (const v of outer) { cx += v.x; cy += v.y; }
+  return { outer, holes: poly.slice(1).map(toVectors), cx: cx / outer.length, cy: cy / outer.length };
+}
+
+// The pieces of a building that lie outside the road and shoulder zone.
+function trimBuilding(pts, tg) {
+  const whole = () => [polygonToPart([[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]])];
+  if (typeof polygonClipping === 'undefined') {
+    // Clipping library not loaded: leave out buildings that touch the track instead
+    let cx = 0, cy = 0;
+    for (const p of pts) { cx += p.x; cy += p.y; }
+    const touches = footprintTouchesTrack(pts, tg) || nearCorridor(tg, cx / pts.length, cy / pts.length, WALL);
+    return touches ? [] : whole();
+  }
+
+  // Track points near this building, as runs of consecutive points
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
+  const margin = WALL + 4;
+  const P = track.P;
+  const near = i => P[i].x > x0 - margin && P[i].x < x1 + margin && P[i].y > y0 - margin && P[i].y < y1 + margin;
+  const runs = [];
+  let run = null;
+  for (let i = 0; i < P.length; i++) {
+    if (near(i)) { if (!run) run = []; run.push(i); }
+    else if (run) { runs.push(run); run = null; }
+  }
+  if (run) runs.push(run);
+
+  // The road and shoulder zone around them, as polygons
+  const zone = [];
+  for (const r of runs) {
+    for (let k = 0; k < r.length; k++) {
+      if (k % 4 === 0) zone.push(circlePolygon(P[r[k]], WALL));
+      if (k + 1 < r.length) {
+        const quad = segmentPolygon(P[r[k]], P[r[k + 1]], WALL);
+        if (quad) zone.push(quad);
+      }
+    }
+  }
+  if (!zone.length) return whole();          // no track nearby: the building is kept as it is
+
+  const footprint = [[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]];
+  const corridor = polygonClipping.union(...zone);
+  const left = polygonClipping.difference(footprint, corridor);
+  return left.map(polygonToPart);
+}
+
 function buildBuildingMeshes(list) {
   if (!buildingMats) buildingMats = BUILDING_COLOURS.map(c => new THREE.MeshLambertMaterial({ color: c }));
   buildingGroup = new THREE.Group();
@@ -1915,22 +1994,19 @@ function buildBuildingMeshes(list) {
   const tg = buildTrackGrid();
   list.forEach((b, i) => {
     const pts = b.ring.map(([la, lo]) => new THREE.Vector2((lo - track.lon0) * track.kx, (la - track.lat0) * track.ky));
-    // The shoulder takes precedence: leave out any building that touches the track's shoulder zone.
-    let mx = 0, my = 0;
-    for (const p of pts) { mx += p.x; my += p.y; }
-    mx /= pts.length; my /= pts.length;
-    if (footprintTouchesTrack(pts, tg) || nearCorridor(tg, mx, my, WALL)) return;
-    let geo;
-    try {
-      geo = new THREE.ExtrudeGeometry(new THREE.Shape(pts), { depth: b.h, bevelEnabled: false });
-    } catch (e) { return; }             // skip footprints that cannot be triangulated
-    geo.rotateX(-Math.PI / 2);          // stand the footprint on the ground, extruded upwards
-    const mesh = new THREE.Mesh(geo, buildingMats[i % buildingMats.length]);
-    mesh.visible = false;
-    buildingGroup.add(mesh);
-    let cx = 0, cy = 0;
-    for (const p of pts) { cx += p.x; cy += p.y; }
-    buildingItems.push({ mesh, x: cx / pts.length, z: -cy / pts.length });
+    for (const part of trimBuilding(pts, tg)) {
+      let geo;
+      try {
+        const shape = new THREE.Shape(part.outer);
+        for (const hole of part.holes) shape.holes.push(new THREE.Path(hole));
+        geo = new THREE.ExtrudeGeometry(shape, { depth: b.h, bevelEnabled: false });
+      } catch (e) { continue; }                 // skip pieces that cannot be triangulated
+      geo.rotateX(-Math.PI / 2);
+      const mesh = new THREE.Mesh(geo, buildingMats[i % buildingMats.length]);
+      mesh.visible = false;
+      buildingGroup.add(mesh);
+      buildingItems.push({ mesh, x: part.cx, z: -part.cy });
+    }
   });
   scene.add(buildingGroup);
 }
