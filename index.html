@@ -199,6 +199,8 @@
         <option value="shortest">Shortest</option>
         <option value="longest">Longest</option>
         <option value="place">Place name</option>
+        <option value="newest">Newest first</option>
+        <option value="oldest">Oldest first</option>
       </select>
     </label>
   </section>
@@ -357,6 +359,7 @@ const RENDER = {
   SHOW_TERRAIN: true,       // hills under the road, buildings and car (false keeps everything flat)
   TERRAIN_STEP_M: 100,      // spacing of the height grid
   TERRAIN_MARGIN_M: 300,    // grid margin around the track (the ground is drawn this far out)
+  TERRAIN_EXAGGERATION: 1,  // visual only: 2 or 3 makes hills easier to see (the driving is unchanged)
   LAMP_COLOUR: 0x5a5a5a,
 };
 const CHASE_DIST = RENDER.CHASE_DIST, CHASE_HEIGHT = RENDER.CHASE_HEIGHT, CHASE_FOCAL = RENDER.CHASE_FOCAL;
@@ -1999,7 +2002,7 @@ async function loadElevation() {
   const key = track.key;
   const token = ++elevToken;
   track.elev = null;
-  document.getElementById('terrain').textContent = '';
+  updateTerrainLine();
   if (!RENDER.SHOW_ELEV || key === TRAINING_KEY) return;
   let h = null;
   try { h = JSON.parse(localStorage.getItem(STORAGE.ELEV_PREFIX + key)); } catch (e) { h = null; }
@@ -2010,15 +2013,24 @@ async function loadElevation() {
   }
   if (token !== elevToken || !track || track.key !== key) return;
   track.elev = summariseElevation(h);
-  const e = track.elev;
-  document.getElementById('terrain').textContent =
-    `Height ${e.min}–${e.max} m · climbs ${e.gain} m · descends ${e.loss} m`;
+  updateTerrainLine();
 }
  
 // ---------- Terrain (hills under the track) ----------
 // A height grid around the track, measured once per track. Every height is relative to the start line,
 // so with no terrain loaded everything stays at 0, as before.
 let terrainToken = 0;
+ 
+// The HUD line: the height summary, then the terrain status.
+function updateTerrainLine() {
+  const parts = [];
+  if (track && track.elev) {
+    const e = track.elev;
+    parts.push(`Height ${e.min}–${e.max} m · climbs ${e.gain} m · descends ${e.loss} m`);
+  }
+  if (track && track.terrainNote) parts.push(track.terrainNote);
+  document.getElementById('terrain').textContent = parts.join(' · ');
+}
  
 function rawHeight(t, x, y) {
   const fx = Math.min(t.nx - 1.001, Math.max(0, (x - t.x0) / t.step));
@@ -2034,7 +2046,7 @@ function rawHeight(t, x, y) {
 function groundY(x, y) {
   const t = track && track.terrain;
   if (!t) return 0;
-  return rawHeight(t, x, y) - t.base;
+  return (rawHeight(t, x, y) - t.base) * RENDER.TERRAIN_EXAGGERATION;
 }
  
 function terrainGrid(t) {
@@ -2056,19 +2068,34 @@ async function loadTerrain() {
   const key = track.key;
   const token = ++terrainToken;
   track.terrain = null;
-  if (!RENDER.SHOW_TERRAIN || key === TRAINING_KEY) return;
+  track.terrainNote = 'Terrain: loading…';
+  updateTerrainLine();
+  if (!RENDER.SHOW_TERRAIN || key === TRAINING_KEY) {
+    track.terrainNote = 'Terrain: off';
+    updateTerrainLine();
+    return;
+  }
   let t = null;
   try { t = JSON.parse(localStorage.getItem(STORAGE.TERRAIN_PREFIX + key)); } catch (e) { t = null; }
   if (!t) {
     const g = terrainGrid(track);
     const h = await fetchElevations(g.points);
-    if (token !== terrainToken || !track || track.key !== key || !h) return;
+    if (token !== terrainToken || !track || track.key !== key) return;
+    if (!h) {
+      track.terrainNote = 'Terrain: not loaded (the height server did not answer)';
+      updateTerrainLine();
+      return;
+    }
     t = { x0: g.x0, y0: g.y0, step: g.step, nx: g.nx, ny: g.ny, h };
     safeSetItem(STORAGE.TERRAIN_PREFIX + key, JSON.stringify(t));
   }
   if (token !== terrainToken || !track || track.key !== key) return;
   t.base = rawHeight(t, track.P[0].x, track.P[0].y);
   track.terrain = t;
+  let lo = Infinity, hi = -Infinity;
+  for (const v of t.h) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  track.terrainNote = `3D terrain on: the area's heights span ${Math.round(hi - lo)} m`;
+  updateTerrainLine();
   refreshTerrain();
 }
  
@@ -3107,7 +3134,7 @@ async function runSearch(presetPlace) {
     let added = 0;
     for (const c of found) {
       const rec = makeRecord(G, c);
-      if (!area.loops[rec.key]) { area.loops[rec.key] = rec; added++; }
+      if (!area.loops[rec.key]) { rec.addedAt = Date.now(); area.loops[rec.key] = rec; added++; }
     }
     capArea(area);
     lib.areas[key] = area;
@@ -3293,6 +3320,8 @@ function menuTrackList() {
     shortest: (a, b) => a.record.length_km - b.record.length_km,
     longest: (a, b) => b.record.length_km - a.record.length_km,
     place: (a, b) => a.area.place.localeCompare(b.area.place),
+    newest: (a, b) => (b.record.addedAt || 0) - (a.record.addedAt || 0),
+    oldest: (a, b) => (a.record.addedAt || 0) - (b.record.addedAt || 0),
   };
   const order = document.getElementById('menuSort').value;
   return [trainingEntry(), ...entries.sort(comparators[order] || comparators.score)];
