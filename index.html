@@ -1438,6 +1438,22 @@ function renderTopDown(W, H, shakeX, shakeY) {
  
 function drawCarSprite(colour) {
   ctx.fillStyle = colour;
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(0, -13);
+  ctx.lineTo(-9, 9);
+  ctx.lineTo(9, 9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+ 
+// ---------- Minimap (2D, bottom-right) ----------
+ 
+function drawMinimap(W, H) {
+  const S = MINIMAP_SIZE;
+  const x0 = W - S - MINIMAP_MARGIN, y0 = H - S - MINIMAP_MARGIN;
   const b = track.bounds;
   const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
   const scale = (S - 24) / Math.max(b.maxX - b.minX, b.maxY - b.minY, 1);
@@ -2009,7 +2025,31 @@ function polygonToPart(poly) {
 }
  
 // The pieces of a building that lie outside the road and shoulder zone.
+// Trims a building by the road zone. If the polygon library fails on odd geometry, the building is kept whole
+// instead of stopping the frame.
 function trimBuilding(pts, tg) {
+  try {
+    return trimBuildingClip(pts, tg);
+  } catch (err) {
+    console.warn('Building trim failed; keeping the building whole', err);
+    return [polygonToPart([[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]])];
+  }
+}
+ 
+// Drops points that sit almost on top of the previous one (they confuse the polygon library).
+function cleanFootprint(pts) {
+  const out = [];
+  for (const p of pts) {
+    const last = out[out.length - 1];
+    if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 0.05) out.push(p);
+  }
+  if (out.length > 1 && Math.hypot(out[0].x - out[out.length - 1].x, out[0].y - out[out.length - 1].y) <= 0.05) out.pop();
+  return out;
+}
+ 
+function trimBuildingClip(pts0, tg) {
+  const pts = cleanFootprint(pts0);
+  if (pts.length < 3) return [];
   const whole = () => [polygonToPart([[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]])];
   if (typeof polygonClipping === 'undefined') {
     // Clipping library not loaded: leave out buildings that touch the track instead
@@ -2201,8 +2241,8 @@ function draw() {
   } else {
     renderTopDown(W, H, sx, sy);
   }
-  drawMinimap(W, H);
-  drawMinimapOpponents(W, H);
+  try { drawMinimap(W, H); } catch (err) { console.error('Minimap failed', err); }
+  try { drawMinimapOpponents(W, H); } catch (err) { console.error('Minimap opponents failed', err); }
   drawSpeedLines(W, H);
   drawSparks(frameDt);
   drawSpeedometer(W, H);
