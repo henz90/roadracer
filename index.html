@@ -343,6 +343,10 @@ const RENDER = {
   MINIMAP_MARGIN: 14,
   BUILDING_COLOURS: [0xd9d4c7, 0xc9c2b0, 0xe5e0d5, 0xb9b5ab, 0xd8c9b0],
   BUILDING_SHOW_M: 350,     // buildings are shown within this distance of the car
+  SHOW_GREEN: true,         // water and parks drawn on the ground (false hides them)
+  GREEN_HEIGHT: 0.01,       // height above the ground: under the road and shoulder
+  WATER_COLOUR: 0x9ccbe8,
+  PARK_COLOUR: 0xbfe3a6,
 };
 const CHASE_DIST = RENDER.CHASE_DIST, CHASE_HEIGHT = RENDER.CHASE_HEIGHT, CHASE_FOCAL = RENDER.CHASE_FOCAL;
 const GROUND_ZOOM = RENDER.GROUND_ZOOM, GROUND_RADIUS = RENDER.GROUND_RADIUS;
@@ -517,6 +521,7 @@ const STORAGE = {
   AREAS: 'racer_areas_v1',        // saved track areas and their loops
   FAVOURITES: 'racer_favs_v1',
   BUILDINGS_PREFIX: 'racer_buildings_',   // one entry per track area
+  GREEN_PREFIX: 'racer_green_',           // water and parks, one entry per track area
   BEST_PREFIX: 'racer_best_',      // best lap time per track
   GHOST_PREFIX: 'racer_ghost_',    // ghost lap per track
 };
@@ -1691,6 +1696,118 @@ function updateGround() {
   }
 }
  
+// ---------- Water and parks (from OpenStreetMap) ----------
+// Lakes, ponds, parks, woods and grass drawn flat on the ground under the road. The map tiles already show
+// these, so this mainly makes them solid and gives them their own colours. Rivers (lines) and areas with holes
+// (multipolygons) are not included yet.
+ 
+let greenFor = null, greenGroup = null, greenToken = 0, greenMats = null;
+const greenCache = {};
+const greenDownloads = {};
+ 
+async function fetchGreen(box) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const list = await fetchGreenOnce(box);
+    if (list) return list;
+    if (attempt < 2) await sleep(4000);
+  }
+  return null;
+}
+ 
+async function fetchGreenOnce(box) {
+  const b = `(${box.south},${box.west},${box.north},${box.east})`;
+  const q = `[out:json][timeout:60];(way["natural"="water"]${b};way["natural"="wood"]${b};way["leisure"="park"]${b};way["landuse"~"^(grass|forest|meadow|recreation_ground)$"]${b};);out geom;`;
+  for (const ep of GEN.OVERPASS) {
+    try {
+      const r = await fetch(ep, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(q),
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      return (j.elements || [])
+        .filter(w => w.geometry && w.geometry.length > 3 && w.tags)
+        .map(w => {
+          const g = w.geometry;
+          const closed = g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon;
+          return {
+            kind: w.tags.natural === 'water' ? 'water' : 'park',
+            ring: (closed ? g.slice(0, -1) : g).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]),
+          };
+        });
+    } catch (e) { /* try the next server */ }
+  }
+  return null;
+}
+ 
+function loadStoredGreen(key) {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE.GREEN_PREFIX + key)) || null;
+  } catch (e) {
+    return null;
+  }
+}
+ 
+function storeGreen(key, list) {
+  try {
+    localStorage.setItem(STORAGE.GREEN_PREFIX + key, JSON.stringify(list));
+  } catch (e) { /* storage full: shown for this session only */ }
+}
+ 
+// Same rules as the buildings: the newest load wins, and a track's download is shared.
+async function rebuildGreen() {
+  const key = track.key;
+  const token = ++greenToken;
+  greenFor = key;
+  clearGreen();
+  if (!RENDER.SHOW_GREEN || key === TRAINING_KEY) return;
+  if (!greenCache[key]) greenCache[key] = loadStoredGreen(key) || undefined;
+  if (!greenCache[key]) {
+    if (!greenDownloads[key]) greenDownloads[key] = fetchGreen(trackBoundsLatLng());
+    const list = await greenDownloads[key];
+    delete greenDownloads[key];
+    if (token !== greenToken || !track || track.key !== key) return;
+    if (!list) return;                       // the map tiles still show the water and parks
+    greenCache[key] = list;
+    storeGreen(key, list);
+  }
+  if (token !== greenToken || !track || track.key !== key || !scene) return;
+  clearGreen();
+  buildGreenMeshes(greenCache[key]);
+}
+ 
+function clearGreen() {
+  if (greenGroup && scene) {
+    scene.remove(greenGroup);
+    greenGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); });
+  }
+  greenGroup = null;
+}
+ 
+function buildGreenMeshes(list) {
+  if (!greenMats) {
+    greenMats = {
+      water: new THREE.MeshLambertMaterial({ color: RENDER.WATER_COLOUR }),
+      park: new THREE.MeshLambertMaterial({ color: RENDER.PARK_COLOUR }),
+    };
+  }
+  greenGroup = new THREE.Group();
+  for (const area of list) {
+    const pts = area.ring.map(([la, lo]) => new THREE.Vector2((lo - track.lon0) * track.kx, (la - track.lat0) * track.ky));
+    if (pts.length < 3) continue;
+    let geo;
+    try {
+      geo = new THREE.ShapeGeometry(new THREE.Shape(pts));
+    } catch (e) { continue; }                // skip areas that cannot be triangulated
+    geo.rotateX(-Math.PI / 2);               // lay flat, matching the track's coordinates
+    const mesh = new THREE.Mesh(geo, greenMats[area.kind]);
+    mesh.position.y = RENDER.GREEN_HEIGHT;
+    greenGroup.add(mesh);
+  }
+  scene.add(greenGroup);
+}
+ 
 // ---------- Buildings (from OpenStreetMap footprints) ----------
 let buildingsFor = null, buildingGroup = null, buildingItems = [], buildingMats = null;
 const buildingCache = {};   // area key -> building footprints, kept in memory
@@ -2027,6 +2144,7 @@ function render3D(shakeX, shakeY) {
   if (!scene) return;
   if (!trackGroup) rebuildTrackGroup();
   if (track && buildingsFor !== track.key) rebuildBuildings();
+  if (track && greenFor !== track.key) rebuildGreen();
   updateBuildings();
   if (typeof updateRemoteCars === 'function') updateRemoteCars();
   updateGround();
