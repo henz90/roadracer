@@ -354,6 +354,9 @@ const RENDER = {
   TREE_COLOUR: 0x3f7a3a,
   SHOW_ELEV: true,          // heights along the track (shown only; the driving is unchanged yet)
   ELEV_STEP_M: 30,          // a height is measured every this many metres along the loop
+  SHOW_TERRAIN: true,       // hills under the road, buildings and car (false keeps everything flat)
+  TERRAIN_STEP_M: 100,      // spacing of the height grid
+  TERRAIN_MARGIN_M: 300,    // grid margin around the track (the ground is drawn this far out)
   LAMP_COLOUR: 0x5a5a5a,
 };
 const CHASE_DIST = RENDER.CHASE_DIST, CHASE_HEIGHT = RENDER.CHASE_HEIGHT, CHASE_FOCAL = RENDER.CHASE_FOCAL;
@@ -532,6 +535,7 @@ const STORAGE = {
   GREEN_PREFIX: 'racer_green_',           // water and parks, one entry per track area
   DETAIL_PREFIX: 'racer_detail_',         // trees and street lamps, one entry per track area
   ELEV_PREFIX: 'racer_elev_',             // heights along the track, one entry per track
+  TERRAIN_PREFIX: 'racer_terrain_',       // height grid around the track, one entry per track
   BEST_PREFIX: 'racer_best_',      // best lap time per track
   GHOST_PREFIX: 'racer_ghost_',    // ghost lap per track
 };
@@ -554,7 +558,7 @@ let settings = loadSettings();
 settings.boost = 2.0;   // top speed is always at its maximum
 // Browser storage is small (a few MB). A write that does not fit removes the map caches of other areas
 // (they download again when needed), then tries once more. Returns false if it still does not fit.
-const CACHE_PREFIXES = [STORAGE.BUILDINGS_PREFIX, STORAGE.GREEN_PREFIX, STORAGE.DETAIL_PREFIX, STORAGE.ELEV_PREFIX];
+const CACHE_PREFIXES = [STORAGE.BUILDINGS_PREFIX, STORAGE.GREEN_PREFIX, STORAGE.DETAIL_PREFIX, STORAGE.ELEV_PREFIX, STORAGE.TERRAIN_PREFIX];
 function safeSetItem(key, value) {
   try { localStorage.setItem(key, value); return true; } catch (e) { /* full: free space below */ }
   for (const k of Object.keys(localStorage)) {
@@ -894,6 +898,7 @@ function setTrack(l) {
   rebuildTrackGroup();
   document.getElementById('msg').textContent = `${track.name}: drive to start your lap.`;
   loadElevation();
+  loadTerrain();
 }
  
 // Each player has a grid slot: 0 for the host, then 1, 2, 3 for the others.
@@ -1607,8 +1612,10 @@ function ribbon(P, Nrm, offA, offB, y, colour, closed) {
   const pos = [], idx = [];
   for (let i = 0; i < n; i++) {
     const p = P[i], q = Nrm[i];
-    pos.push(p.x + q.x * offA, y, -(p.y + q.y * offA));
-    pos.push(p.x + q.x * offB, y, -(p.y + q.y * offB));
+    const ax = p.x + q.x * offA, ay = p.y + q.y * offA;
+    const bx = p.x + q.x * offB, by = p.y + q.y * offB;
+    pos.push(ax, y + groundY(ax, ay), -ay);
+    pos.push(bx, y + groundY(bx, by), -by);
   }
   for (let i = 0; i < last; i++) {
     const j = (i + 1) % n;
@@ -1664,7 +1671,14 @@ function createGroundTile(tx, ty, key, go, mpp) {
   const size = 256 * mpp;
   const cx = (tx * 256 + 128 - go.gx) * mpp, cz = (ty * 256 + 128 - go.gy) * mpp;
   const mat = new THREE.MeshBasicMaterial({ color: 0xf1eecf });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+  const geo = new THREE.PlaneGeometry(size, size, 16, 16);
+  const ps = geo.attributes.position;
+  for (let i = 0; i < ps.count; i++) {
+    const wx = cx + ps.getX(i), wz = cz - ps.getY(i);   // world position of this vertex
+    ps.setZ(i, groundY(wx, -wz));                        // track y = -world z; height goes along local z
+  }
+  ps.needsUpdate = true;
+  const mesh = new THREE.Mesh(geo, mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.set(cx, 0, cz);
   scene.add(mesh);
@@ -1815,8 +1829,10 @@ function buildGreenMeshes(list) {
       geo = new THREE.ShapeGeometry(new THREE.Shape(pts));
     } catch (e) { continue; }                // skip areas that cannot be triangulated
     geo.rotateX(-Math.PI / 2);               // lay flat, matching the track's coordinates
+    const ps = geo.attributes.position;
+    for (let k = 0; k < ps.count; k++) ps.setY(k, groundY(ps.getX(k), -ps.getZ(k)) + RENDER.GREEN_HEIGHT);
+    ps.needsUpdate = true;
     const mesh = new THREE.Mesh(geo, greenMats[area.kind]);
-    mesh.position.y = RENDER.GREEN_HEIGHT;
     greenGroup.add(mesh);
   }
   scene.add(greenGroup);
@@ -1919,7 +1935,7 @@ function buildDetailMeshes(list) {
     if (!pts.length) continue;
     const mesh = new THREE.InstancedMesh(detailGeo[kind], detailMats[kind], pts.length);
     pts.forEach(([x, y], i) => {
-      m.makeTranslation(x, 0, -y);            // same coordinates as the track: z = -y
+      m.makeTranslation(x, groundY(x, y), -y);  // same coordinates as the track: z = -y
       mesh.setMatrixAt(i, m);
     });
     mesh.instanceMatrix.needsUpdate = true;
@@ -1997,6 +2013,72 @@ async function loadElevation() {
   const e = track.elev;
   document.getElementById('terrain').textContent =
     `Height ${e.min}–${e.max} m · climbs ${e.gain} m · descends ${e.loss} m`;
+}
+ 
+// ---------- Terrain (hills under the track) ----------
+// A height grid around the track, measured once per track. Every height is relative to the start line,
+// so with no terrain loaded everything stays at 0, as before.
+let terrainToken = 0;
+ 
+function rawHeight(t, x, y) {
+  const fx = Math.min(t.nx - 1.001, Math.max(0, (x - t.x0) / t.step));
+  const fy = Math.min(t.ny - 1.001, Math.max(0, (y - t.y0) / t.step));
+  const i = Math.floor(fx), j = Math.floor(fy), u = fx - i, v = fy - j;
+  const at = (a, b) => t.h[b * t.nx + a];
+  const h0 = at(i, j) * (1 - u) + at(i + 1, j) * u;
+  const h1 = at(i, j + 1) * (1 - u) + at(i + 1, j + 1) * u;
+  return h0 * (1 - v) + h1 * v;
+}
+ 
+// Height of the ground at track coordinates (x, y), relative to the start line.
+function groundY(x, y) {
+  const t = track && track.terrain;
+  if (!t) return 0;
+  return rawHeight(t, x, y) - t.base;
+}
+ 
+function terrainGrid(t) {
+  const M = RENDER.TERRAIN_MARGIN_M, step = RENDER.TERRAIN_STEP_M, b = t.bounds;
+  const x0 = b.minX - M, y0 = b.minY - M;
+  const nx = Math.ceil((b.maxX - b.minX + 2 * M) / step) + 1;
+  const ny = Math.ceil((b.maxY - b.minY + 2 * M) / step) + 1;
+  const points = [];
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const x = x0 + i * step, y = y0 + j * step;
+      points.push([t.lat0 + y / t.ky, t.lon0 + x / t.kx]);
+    }
+  }
+  return { x0, y0, step, nx, ny, points };
+}
+ 
+async function loadTerrain() {
+  const key = track.key;
+  const token = ++terrainToken;
+  track.terrain = null;
+  if (!RENDER.SHOW_TERRAIN || key === TRAINING_KEY) return;
+  let t = null;
+  try { t = JSON.parse(localStorage.getItem(STORAGE.TERRAIN_PREFIX + key)); } catch (e) { t = null; }
+  if (!t) {
+    const g = terrainGrid(track);
+    const h = await fetchElevations(g.points);
+    if (token !== terrainToken || !track || track.key !== key || !h) return;
+    t = { x0: g.x0, y0: g.y0, step: g.step, nx: g.nx, ny: g.ny, h };
+    safeSetItem(STORAGE.TERRAIN_PREFIX + key, JSON.stringify(t));
+  }
+  if (token !== terrainToken || !track || track.key !== key) return;
+  t.base = rawHeight(t, track.P[0].x, track.P[0].y);
+  track.terrain = t;
+  refreshTerrain();
+}
+ 
+// Rebuild everything that sits on the ground, now that heights are known.
+function refreshTerrain() {
+  clearGround();
+  rebuildTrackGroup();
+  buildingsFor = null;
+  greenFor = null;
+  detailFor = null;
 }
  
 // ---------- Buildings (from OpenStreetMap footprints) ----------
@@ -2307,6 +2389,7 @@ function buildBuildingMeshes(list) {
       } catch (e) { continue; }                 // skip pieces that cannot be triangulated
       geo.rotateX(-Math.PI / 2);
       const mesh = new THREE.Mesh(geo, buildingMats[i % buildingMats.length]);
+      mesh.position.y = Math.min(...part.outer.map(q => groundY(q.x ?? q[0], q.y ?? q[1])));
       mesh.visible = false;
       buildingGroup.add(mesh);
       buildingItems.push({ mesh, x: part.cx, z: -part.cy });
@@ -2333,7 +2416,7 @@ function render3D(shakeX, shakeY) {
   if (typeof updateRemoteCars === 'function') updateRemoteCars();
   updateGround();
  
-  carMesh.position.set(car.x, 0.35, -car.y);
+  carMesh.position.set(car.x, 0.35 + groundY(car.x, car.y), -car.y);
   carMesh.rotation.y = car.h - Math.PI / 2;
   setCarLights(carMesh, car.braking, car.reversing);
  
@@ -2341,7 +2424,7 @@ function render3D(shakeX, shakeY) {
   const gh = ghostNow();
   ghostMesh.visible = !!gh;
   if (gh) {
-    ghostMesh.position.set(gh.x, 0.35, -gh.y);
+    ghostMesh.position.set(gh.x, 0.35 + groundY(gh.x, gh.y), -gh.y);
     ghostMesh.rotation.y = gh.h - Math.PI / 2;
   }
  
@@ -3801,7 +3884,7 @@ function updateRemoteCars() {
       const theirPaint = p.paint ? parseInt(p.paint.slice(1), 16) : playerColour(id);
       const theirStripe = p.stripe ? parseInt(p.stripe.slice(1), 16) : null;
       mesh = buildCar(theirPaint, 1, theirStripe);
-      mesh.position.set(p.x, 0.35, -p.y);
+      mesh.position.set(p.x, 0.35 + groundY(p.x, p.y), -p.y);
       scene.add(mesh);
       remoteCars[id] = mesh;
     }
