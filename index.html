@@ -334,19 +334,32 @@ const SECTION_WINDOW = 120;    // metres of track either side of the car counted
 const WHEELBASE = 2.6;         // metres, for steering
 const G_ROAD = 32;             // max sideways acceleration on the road (m/s²) before the car drifts wide
 const G_SHOULDER = 8;          // max sideways acceleration on the shoulder
-const PX_PER_M = 6;            // top-down zoom: screen pixels per metre
-const CHASE_DIST = 9;          // third person: camera metres behind the car
-const CHASE_HEIGHT = 3.5;      // third person: camera metres above the car
-const CHASE_FOCAL = 0.35;
-const GROUND_ZOOM = 18;        // map detail for the 3D ground
-const GROUND_RADIUS = 600;     // metres of ground streamed around the car
-const TILE_ZOOM = 19;          // map detail for the top-down view
-const MOSAIC_HALF = 1000;      // half-size of the top-down map picture, in tile pixels
-const MINIMAP_SIZE = 200;
-const MINIMAP_MARGIN = 14;
+// ---------- Rendering settings ----------
+// Camera, map picture, minimap and building look. Values are as before.
+const RENDER = {
+  CHASE_DIST: 9,            // third person: camera metres behind the car
+  CHASE_HEIGHT: 3.5,        // third person: camera metres above the car
+  CHASE_FOCAL: 0.35,
+  GROUND_ZOOM: 18,          // map detail for the 3D ground
+  GROUND_RADIUS: 600,       // metres of ground streamed around the car
+  GROUND_TILE_URL: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+  TILE_ZOOM: 19,            // map detail for the top-down view
+  MOSAIC_HALF: 1000,        // half-size of the top-down map picture, in tile pixels
+  PX_PER_M: 6,              // top-down zoom: screen pixels per metre
+  MINIMAP_SIZE: 200,
+  MINIMAP_MARGIN: 14,
+  BUILDING_COLOURS: [0xd9d4c7, 0xc9c2b0, 0xe5e0d5, 0xb9b5ab, 0xd8c9b0],
+  BUILDING_SHOW_M: 350,     // buildings are shown within this distance of the car
+};
+const CHASE_DIST = RENDER.CHASE_DIST, CHASE_HEIGHT = RENDER.CHASE_HEIGHT, CHASE_FOCAL = RENDER.CHASE_FOCAL;
+const GROUND_ZOOM = RENDER.GROUND_ZOOM, GROUND_RADIUS = RENDER.GROUND_RADIUS;
+const TILE_ZOOM = RENDER.TILE_ZOOM, MOSAIC_HALF = RENDER.MOSAIC_HALF, PX_PER_M = RENDER.PX_PER_M;
+const MINIMAP_SIZE = RENDER.MINIMAP_SIZE, MINIMAP_MARGIN = RENDER.MINIMAP_MARGIN;
+const TILE_URL = RENDER.GROUND_TILE_URL;
+const BUILDING_COLOURS = RENDER.BUILDING_COLOURS, BUILDING_SHOW_M = RENDER.BUILDING_SHOW_M;
+ 
 const STICK_DEADZONE = 0.12;   // controller stick: ignore movement smaller than this
 const STICK_CURVE = 1.6;       // controller stick: >1 gives finer control near the centre
-const TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
 function tileUrl(z, x, y) { return TILE_URL.replace('{z}', z).replace('{y}', y).replace('{x}', x); }
  
 // Driving grip and steering lock.
@@ -1848,8 +1861,6 @@ function updateGround() {
 // ---------- Buildings (from OpenStreetMap footprints) ----------
 let buildingsFor = null, buildingGroup = null, buildingItems = [], buildingMats = null;
 const buildingCache = {};   // area key -> building footprints, kept in memory
-const BUILDING_COLOURS = [0xd9d4c7, 0xc9c2b0, 0xe5e0d5, 0xb9b5ab, 0xd8c9b0];
-const BUILDING_SHOW_M = 350;
  
 function buildingHeight(tags) {
   const h = parseFloat(tags.height);
@@ -2230,12 +2241,18 @@ function drawStreetLabels(W, H) {
   near.sort((a, b) => a.d - b.d);
   ctx.font = 'bold 13px sans-serif';
   ctx.textAlign = 'center';
-  for (const n of near.slice(0, 5)) {
+  // Labels are placed nearest first, and a label is skipped if it would overlap one already placed
+  const placed = [];
+  for (const n of near) {
+    if (placed.length >= 5) break;
     const sp = worldToScreen3D(n.x, n.y, W, H);
     if (!sp) continue;
     const w = ctx.measureText(n.name).width + 14;
+    const box = { l: sp[0] - w / 2, r: sp[0] + w / 2, t: sp[1] - 10, b: sp[1] + 10 };
+    if (placed.some(q => box.l < q.r && box.r > q.l && box.t < q.b && box.b > q.t)) continue;
+    placed.push(box);
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(sp[0] - w / 2, sp[1] - 10, w, 20);
+    ctx.fillRect(box.l, box.t, w, 20);
     ctx.fillStyle = '#fff';
     ctx.fillText(n.name, sp[0], sp[1] + 5);
   }
