@@ -2039,7 +2039,8 @@ function trimBuilding(pts, tg) {
 // Drops points that sit almost on top of the previous one (they confuse the polygon library).
 function cleanFootprint(pts) {
   const out = [];
-  for (const p of pts) {
+  for (const p0 of pts) {
+    const p = { x: Math.round(p0.x * 100) / 100, y: Math.round(p0.y * 100) / 100 };
     const last = out[out.length - 1];
     if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 0.05) out.push(p);
   }
@@ -2077,7 +2078,6 @@ function trimBuildingClip(pts0, tg) {
   const zone = [];
   for (const r of runs) {
     for (let k = 0; k < r.length; k++) {
-      if (k % 4 === 0) zone.push(circlePolygon(P[r[k]], WALL));
       if (k + 1 < r.length) {
         const quad = segmentPolygon(P[r[k]], P[r[k + 1]], WALL);
         if (quad) zone.push(quad);
