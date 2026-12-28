@@ -2025,10 +2025,54 @@ function polygonToPart(poly) {
 }
  
 // The pieces of a building that lie outside the road and shoulder zone.
+// Off: buildings that touch the road are left out, and the rest stand whole. Trimming left thin slivers
+// at the road edge and was slow. Turn on only once the trimming is improved.
+const BUILDING_TRIM = false;
+// When trimming is off: true slides a building that sits on the road straight back until it clears the road;
+// false leaves it out.
+const BUILDING_PUSH_BACK = true;
+const BUILDING_PUSH_MAX = 40;   // metres: the furthest a building is moved back
+ 
+// Without trimming: a building that touches the road is pushed back away from it (it keeps its shape),
+// or left out if it cannot be cleared within BUILDING_PUSH_MAX metres.
+function untrimmedBuilding(pts, tg) {
+  const touches = (q) => footprintTouchesTrack(q, tg) || nearCorridor(tg, centre(q).x, centre(q).y, WALL);
+  if (!touches(pts)) return [wholeFootprint(pts)];
+  if (!BUILDING_PUSH_BACK) return [];
+ 
+  // Push direction: away from the nearest track point to the building's centre
+  const c = centre(pts);
+  let best = Infinity, nx = c.x, ny = c.y;
+  for (const q of track.P) {
+    const d = (q.x - c.x) ** 2 + (q.y - c.y) ** 2;
+    if (d < best) { best = d; nx = q.x; ny = q.y; }
+  }
+  let dx = c.x - nx, dy = c.y - ny;
+  const len = Math.hypot(dx, dy) || 1;
+  dx /= len; dy /= len;
+ 
+  for (let step = 2; step <= BUILDING_PUSH_MAX; step += 2) {
+    const moved = pts.map(p => ({ x: p.x + dx * step, y: p.y + dy * step }));
+    if (!touches(moved)) return [wholeFootprint(moved)];
+  }
+  return [];
+}
+ 
+function centre(pts) {
+  let cx = 0, cy = 0;
+  for (const p of pts) { cx += p.x; cy += p.y; }
+  return { x: cx / pts.length, y: cy / pts.length };
+}
+ 
+function wholeFootprint(pts) {
+  return polygonToPart([[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]]);
+}
+ 
 let trimFailures = 0;
 // Trims a building by the road zone. If the polygon library fails on odd geometry, the building is kept whole
 // instead of stopping the frame.
 function trimBuilding(pts, tg) {
+  if (!BUILDING_TRIM) return untrimmedBuilding(pts, tg);
   try {
     return trimBuildingClip(pts, tg);
   } catch (err) {
