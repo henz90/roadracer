@@ -548,7 +548,18 @@ function loadSettings() {
 }
 let settings = loadSettings();
 settings.boost = 2.0;   // top speed is always at its maximum
-function saveSettings() { localStorage.setItem(STORAGE.SETTINGS, JSON.stringify(settings)); }
+// Browser storage is small (a few MB). A write that does not fit removes the map caches of other areas
+// (they download again when needed), then tries once more. Returns false if it still does not fit.
+const CACHE_PREFIXES = [STORAGE.BUILDINGS_PREFIX, STORAGE.GREEN_PREFIX, STORAGE.DETAIL_PREFIX];
+function safeSetItem(key, value) {
+  try { localStorage.setItem(key, value); return true; } catch (e) { /* full: free space below */ }
+  for (const k of Object.keys(localStorage)) {
+    if (k !== key && CACHE_PREFIXES.some(p => k.startsWith(p))) localStorage.removeItem(k);
+  }
+  try { localStorage.setItem(key, value); return true; } catch (e) { return false; }
+}
+ 
+function saveSettings() { safeSetItem(STORAGE.SETTINGS, JSON.stringify(settings)); }
  
 // ---------- Inputs ----------
 const keys = {};
@@ -568,7 +579,7 @@ addEventListener('keydown', e => {
   }
   keys[e.code] = true;
   if (e.code.startsWith('Arrow') || e.code === 'Space') e.preventDefault();
-  if (keyDown('restart') && track && !e.repeat && !inMultiplayerRoom()) reset();
+  if (keyDown('restart') && track && !e.repeat && !inMultiplayerRoom()) restartRace();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 function keyDown(action) { return settings.keys[action].some(c => keys[c]); }
@@ -701,7 +712,7 @@ function loadList(items) {
   sel.onchange = () => setTrack(loops[sel.value]);
   setTrack(items[0]);
   document.getElementById('restart').disabled = false;
-  document.getElementById('restart').onclick = () => { if (!inMultiplayerRoom()) reset(); };
+  document.getElementById('restart').onclick = () => { if (!inMultiplayerRoom()) restartRace(); };
 }
  
 // ---------- Geometry helpers ----------
@@ -1127,9 +1138,9 @@ function update(dt) {
     lastRec = -1;
     if (bestLap === null || lt < bestLap) {
       bestLap = lt;
-      localStorage.setItem(bestKey, String(lt));
+      safeSetItem(bestKey, String(lt));
       ghost = rec;
-      localStorage.setItem(ghostKey, JSON.stringify(rec));
+      safeSetItem(ghostKey, JSON.stringify(rec));
     }
   }
  
@@ -1749,7 +1760,7 @@ function loadStoredGreen(key) {
  
 function storeGreen(key, list) {
   try {
-    localStorage.setItem(STORAGE.GREEN_PREFIX + key, JSON.stringify(list));
+    safeSetItem(STORAGE.GREEN_PREFIX + key, JSON.stringify(list));
   } catch (e) { /* storage full: shown for this session only */ }
 }
  
@@ -1846,7 +1857,7 @@ function loadStoredDetail(key) {
  
 function storeDetail(key, list) {
   try {
-    localStorage.setItem(STORAGE.DETAIL_PREFIX + key, JSON.stringify(list));
+    safeSetItem(STORAGE.DETAIL_PREFIX + key, JSON.stringify(list));
   } catch (e) { /* storage full: shown for this session only */ }
 }
  
@@ -1980,7 +1991,7 @@ function loadStoredBuildings(key) {
  
 function storeBuildings(key, list) {
   try {
-    localStorage.setItem(STORAGE.BUILDINGS_PREFIX + key, JSON.stringify(list));
+    safeSetItem(STORAGE.BUILDINGS_PREFIX + key, JSON.stringify(list));
   } catch (e) {
     // Storage is full: the buildings still work for this session.
   }
@@ -2502,8 +2513,12 @@ function setStatus(t) {
   document.getElementById('status').textContent = t;
   if (typeof menuStatus === 'function') menuStatus(t);
 }
-function saveLib() { localStorage.setItem(STORAGE.AREAS, JSON.stringify(lib)); }
-function saveFavs() { localStorage.setItem(STORAGE.FAVOURITES, JSON.stringify(favs)); }
+function saveLib() {
+  if (!safeSetItem(STORAGE.AREAS, JSON.stringify(lib))) setStatus('Browser storage is full, so the track list could not be saved. Use "Clear non-favourites" to free space.');
+}
+function saveFavs() {
+  if (!safeSetItem(STORAGE.FAVOURITES, JSON.stringify(favs))) setStatus('Browser storage is full, so the favourites could not be saved.');
+}
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function wrapAng(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
  
@@ -3747,6 +3762,12 @@ function refreshPaused() {
   paused = !menuEls.root.hidden || countdownStart !== null || raceFinished;
 }
  
+// Restart: the race starts again from the grid with the countdown (not in a room).
+function restartRace() {
+  if (!track || inMultiplayerRoom()) return;
+  startCountdown();
+}
+ 
 function startCountdown() {
   if (!track) return;
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -4103,7 +4124,7 @@ function syncGarageControls() {
  
 function saveGarage() {
   garage = withTuning(garage);
-  localStorage.setItem(STORAGE.GARAGE, JSON.stringify(garage));
+  safeSetItem(STORAGE.GARAGE, JSON.stringify(garage));
   syncGarageControls();
   applyGaragePaint();
 }
