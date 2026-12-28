@@ -156,10 +156,6 @@
   <input type="file" id="file" hidden accept=".json,application/json">
   <div><select id="track" disabled><option>Search for a place first</option></select> <button id="fav" disabled>☆</button></div>
   <div><label><input type="checkbox" id="favOnly"> Favourites only</label></div>
-  <div hidden>Camera: <select id="cam">
-    <option value="chase">Third person (3D)</option>
-    <option value="top">Top-down</option>
-  </select></div>
   <div>Time: <span id="time">0.00</span> s &nbsp; <span id="delta"></span></div>
   <div>Laps: <span id="lap">0</span> &nbsp; Last: <span id="last">-</span> &nbsp; Best: <span id="best">-</span></div>
   <div hidden>Speed: <span id="speed">0</span> km/h <span id="gear"></span></div>
@@ -168,7 +164,6 @@
 </div>
 <div id="settingsPanel">
   <div><b>Settings</b></div>
-    <div><label><input type="checkbox" id="mapToggle"> Map background</label></div>
     <div><label><input type="checkbox" id="sound"> Sound</label></div>
     <div><label><input type="checkbox" id="reduceMotion"> Reduce motion</label></div>
     <div><label><input type="checkbox" id="highContrast"> High-contrast road</label></div>
@@ -343,9 +338,7 @@ const RENDER = {
   GROUND_ZOOM: 18,          // map detail for the 3D ground
   GROUND_RADIUS: 600,       // metres of ground streamed around the car
   GROUND_TILE_URL: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-  TILE_ZOOM: 19,            // map detail for the top-down view
-  MOSAIC_HALF: 1000,        // half-size of the top-down map picture, in tile pixels
-  PX_PER_M: 6,              // top-down zoom: screen pixels per metre
+  TILE_ZOOM: 19,            // map detail used to scale the track
   MINIMAP_SIZE: 200,
   MINIMAP_MARGIN: 14,
   BUILDING_COLOURS: [0xd9d4c7, 0xc9c2b0, 0xe5e0d5, 0xb9b5ab, 0xd8c9b0],
@@ -353,7 +346,7 @@ const RENDER = {
 };
 const CHASE_DIST = RENDER.CHASE_DIST, CHASE_HEIGHT = RENDER.CHASE_HEIGHT, CHASE_FOCAL = RENDER.CHASE_FOCAL;
 const GROUND_ZOOM = RENDER.GROUND_ZOOM, GROUND_RADIUS = RENDER.GROUND_RADIUS;
-const TILE_ZOOM = RENDER.TILE_ZOOM, MOSAIC_HALF = RENDER.MOSAIC_HALF, PX_PER_M = RENDER.PX_PER_M;
+const TILE_ZOOM = RENDER.TILE_ZOOM;
 const MINIMAP_SIZE = RENDER.MINIMAP_SIZE, MINIMAP_MARGIN = RENDER.MINIMAP_MARGIN;
 const TILE_URL = RENDER.GROUND_TILE_URL;
 const BUILDING_COLOURS = RENDER.BUILDING_COLOURS, BUILDING_SHOW_M = RENDER.BUILDING_SHOW_M;
@@ -529,7 +522,7 @@ const STORAGE = {
 };
  
 const DEFAULTS = {
-  boost: 2.0, preset: 'assisted', cam: 'chase', map: true, sound: true,
+  boost: 2.0, preset: 'assisted', sound: true,
   reduceMotion: false, highContrast: false,
   keys: { up: ['ArrowUp', 'KeyW'], down: ['ArrowDown', 'KeyS'], left: ['ArrowLeft', 'KeyA'],
           right: ['ArrowRight', 'KeyD'], restart: ['KeyR'] },
@@ -544,7 +537,6 @@ function loadSettings() {
 }
 let settings = loadSettings();
 settings.boost = 2.0;   // top speed is always at its maximum
-settings.cam = 'chase'; // third person is the only view for now
 function saveSettings() { localStorage.setItem(STORAGE.SETTINGS, JSON.stringify(settings)); }
  
 // ---------- Inputs ----------
@@ -680,7 +672,7 @@ function paintColours() {
  
 // Third-person (3D) is used only when chosen, the 3D library loaded, and WebGL works.
 function use3D() {
-  return settings.cam === 'chase' && typeof THREE !== 'undefined' && !glFailed;
+  return typeof THREE !== 'undefined' && !glFailed;
 }
  
 function loadList(items) {
@@ -1192,7 +1184,7 @@ function trackPointToScreen(x, y) {
     const v = new THREE.Vector3(x, 0.5, -y).project(camera);
     return [(v.x + 1) / 2 * W, (1 - v.y) / 2 * H];
   }
-  return toScreen(x, y, W / 2, H / 2, PX_PER_M);
+  return [W / 2, H / 2];
 }
  
 function triggerImpact(strength, x, y) {
@@ -1298,168 +1290,6 @@ function updateAudio() {
   // Scraping the wall
   const scrapeLevel = wallScrape ? Math.min(0.4, speedKmh / 200) : 0;
   scrapeGain.gain.value = on * scrapeLevel;
-}
- 
-// ---------- Top-down map (2D) ----------
- 
-const tileCache = {};
-let tilesOK = 0, tilesFailed = 0;
-function getTile(z, x, y) {
-  const k = `${z}/${x}/${y}`;
-  const entry = tileCache[k];
-  if (entry && !entry.failed) return entry.img;
-  if (entry && performance.now() < entry.retryAt) return null;
-  const img = new Image();
-  const e = { img, failed: false, retryAt: 0 };
-  img.onload = () => { tilesOK++; };
-  img.onerror = () => {
-    tilesFailed++;
-    e.failed = true;
-    e.retryAt = performance.now() + 3000;
-  };
-  img.src = tileUrl(z, x, y);
-  tileCache[k] = e;
-  return img;
-}
- 
-const mosaic = document.createElement('canvas');
-mosaic.width = mosaic.height = MOSAIC_HALF * 2;
-const mctx = mosaic.getContext('2d');
-let mosaicX0 = null, mosaicY0 = null, mosaicTiles = -1, mosaicBuilt = 0;
- 
-function ensureMosaic() {
-  const lat = track.lat0 + car.y / track.ky;
-  const lon = track.lon0 + car.x / track.kx;
-  const g = mercator(lat, lon, TILE_ZOOM);
-  const now = performance.now();
-  const far = mosaicX0 === null ||
-    Math.abs(g.gx - (mosaicX0 + MOSAIC_HALF)) > MOSAIC_HALF / 2 ||
-    Math.abs(g.gy - (mosaicY0 + MOSAIC_HALF)) > MOSAIC_HALF / 2;
-  const newTiles = tilesOK !== mosaicTiles;
-  const stale = now - mosaicBuilt > 3000;
-  if ((far || newTiles || stale) && now - mosaicBuilt > 400) {
-    mosaicX0 = Math.floor(g.gx) - MOSAIC_HALF;
-    mosaicY0 = Math.floor(g.gy) - MOSAIC_HALF;
-    mctx.fillStyle = '#f1eecf';
-    mctx.fillRect(0, 0, mosaic.width, mosaic.height);
-    const max = Math.pow(2, TILE_ZOOM) - 1;
-    const tx0 = Math.floor(mosaicX0 / 256), tx1 = Math.floor((mosaicX0 + mosaic.width) / 256);
-    const ty0 = Math.max(0, Math.floor(mosaicY0 / 256));
-    const ty1 = Math.min(max, Math.floor((mosaicY0 + mosaic.height) / 256));
-    for (let tx = tx0; tx <= tx1; tx++) {
-      for (let ty = ty0; ty <= ty1; ty++) {
-        const img = getTile(TILE_ZOOM, tx, ty);
-        if (img && img.complete && img.naturalWidth) {
-          mctx.drawImage(img, tx * 256 - mosaicX0, ty * 256 - mosaicY0, 256, 256);
-        }
-      }
-    }
-    mosaicTiles = tilesOK;
-    mosaicBuilt = now;
-  }
-}
- 
-function drawMapTo(c, cx, cy, px) {
-  ensureMosaic();
-  const lat = track.lat0 + car.y / track.ky;
-  const lon = track.lon0 + car.x / track.kx;
-  const g = mercator(lat, lon, TILE_ZOOM);
-  const K = px * track.mpp;
-  const a = K * Math.sin(car.h), b = -K * Math.cos(car.h);
-  const cc = K * Math.cos(car.h), d = K * Math.sin(car.h);
-  const dx = mosaicX0 - g.gx, dy = mosaicY0 - g.gy;
-  c.imageSmoothingEnabled = true;
-  c.imageSmoothingQuality = 'high';
-  c.setTransform(a, b, cc, d, cx + a * dx + cc * dy, cy + b * dx + d * dy);
-  c.drawImage(mosaic, 0, 0);
-  c.setTransform(1, 0, 0, 1, 0, 0);
-}
- 
-// Road colours, with a high-contrast option that does not rely on red/green.
-function palette() {
-  return settings.highContrast
-    ? { shoulder2d: 'rgba(232,163,61,0.9)', road2d: 'rgba(42,42,42,0.98)', shoulder3: 0xe8a33d, road3: 0x2a2a2a }
-    : { shoulder2d: 'rgba(120,150,90,0.85)', road2d: 'rgba(96,98,106,0.95)', shoulder3: 0x78965a, road3: 0x5d5f66 };
-}
- 
-function toScreen(x, y, cx, cy, px) {
-  const rx = x - car.x, ry = y - car.y;
-  const s = Math.sin(car.h), co = Math.cos(car.h);
-  return [cx + px * (rx * s - ry * co), cy - px * (rx * co + ry * s)];
-}
- 
-function renderTopDown(W, H, shakeX, shakeY) {
-  const cx = W / 2 + shakeX, cy = H / 2 + shakeY, px = PX_PER_M;
-  const pal = palette();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = settings.map ? '#f1eecf' : '#2e3b2e';
-  ctx.fillRect(0, 0, W, H);
-  if (settings.map) drawMapTo(ctx, cx, cy, px);
- 
-  const path = () => {
-    ctx.beginPath();
-    track.pts.forEach((p, i) => {
-      const [sx, sy] = toScreen(p.x, p.y, cx, cy, px);
-      i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy);
-    });
-  };
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
- 
-  ctx.strokeStyle = pal.shoulder2d;
-  ctx.lineWidth = 2 * WALL * px;
-  path(); ctx.stroke();
- 
-  ctx.strokeStyle = 'rgba(255,255,255,0.8)';
-  ctx.lineWidth = 2 * HALF_WIDTH * px + Math.max(1.5, px * 0.3);
-  path(); ctx.stroke();
-  ctx.strokeStyle = pal.road2d;
-  ctx.lineWidth = 2 * HALF_WIDTH * px;
-  path(); ctx.stroke();
- 
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-  ctx.lineWidth = Math.max(2, px * 0.4);
-  ctx.setLineDash([px * 1.2, px * 1.2]);
-  path(); ctx.stroke();
-  ctx.setLineDash([]);
- 
-  const nx = -Math.sin(track.startH) * HALF_WIDTH, ny = Math.cos(track.startH) * HALF_WIDTH;
-  const p0 = track.pts[0];
-  const [sx1, sy1] = toScreen(p0.x + nx, p0.y + ny, cx, cy, px);
-  const [sx2, sy2] = toScreen(p0.x - nx, p0.y - ny, cx, cy, px);
-  ctx.strokeStyle = '#fff';
-  ctx.lineWidth = Math.max(3, px * 0.8);
-  ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
- 
-  // Ghost car: the best lap, shown translucent
-  const gh = ghostNow();
-  if (gh) {
-    const [gx, gy] = toScreen(gh.x, gh.y, cx, cy, px);
-    ctx.save();
-    ctx.translate(gx, gy);
-    ctx.rotate(car.h - gh.h);
-    ctx.globalAlpha = 0.4;
-    drawCarSprite('#4ab3ff');
-    ctx.restore();
-  }
- 
-  ctx.save();
-  ctx.translate(cx, cy);
-  drawCarSprite('#e33');
-  ctx.restore();
-}
- 
-function drawCarSprite(colour) {
-  ctx.fillStyle = colour;
-  ctx.strokeStyle = '#000';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(0, -13);
-  ctx.lineTo(-9, 9);
-  ctx.lineTo(9, 9);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
 }
  
 // ---------- Minimap (2D, bottom-right) ----------
@@ -1617,9 +1447,6 @@ function initGL() {
     renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true });
   } catch (err) {
     glFailed = true;
-    settings.cam = 'top';
-    document.getElementById('cam').value = 'top';
-    saveSettings();
     return;
   }
   glCanvas.addEventListener('webglcontextlost', event => {
@@ -1765,6 +1592,12 @@ function ribbon(P, Nrm, offA, offB, y, colour, closed) {
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   geo.setIndex(idx);
   return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide }));
+}
+ 
+function palette() {
+  return settings.highContrast
+    ? { shoulder2d: 'rgba(232,163,61,0.9)', road2d: 'rgba(42,42,42,0.98)', shoulder3: 0xe8a33d, road3: 0x2a2a2a }
+    : { shoulder2d: 'rgba(120,150,90,0.85)', road2d: 'rgba(96,98,106,0.95)', shoulder3: 0x78965a, road3: 0x5d5f66 };
 }
  
 function rebuildTrackGroup() {
@@ -1939,16 +1772,24 @@ function storeBuildings(key, list) {
   }
 }
  
+// Each load gets a number. Only the newest load may add buildings, so an old, slow load cannot leave its
+// buildings behind when the track has changed.
+let buildingsToken = 0;
+const buildingDownloads = {};   // area key -> the download in progress, shared by any load that needs it
+ 
 async function rebuildBuildings() {
   const key = track.key;
+  const token = ++buildingsToken;
   buildingsFor = key;
   clearBuildings();
   if (key === TRAINING_KEY) return;
   if (!buildingCache[key]) buildingCache[key] = loadStoredBuildings(key) || undefined;
   if (!buildingCache[key]) {
     setStatus('Loading buildings…');
-    const list = await fetchBuildings(trackBoundsLatLng());
-    if (!track || track.key !== key) return;          // the track changed while loading
+    if (!buildingDownloads[key]) buildingDownloads[key] = fetchBuildings(trackBoundsLatLng());
+    const list = await buildingDownloads[key];
+    delete buildingDownloads[key];
+    if (token !== buildingsToken || !track || track.key !== key) return;   // a newer load has started
     if (!list) {
       setStatus('Buildings could not be loaded right now (the map servers are busy).');
       return;
@@ -1956,7 +1797,8 @@ async function rebuildBuildings() {
     buildingCache[key] = list;
     storeBuildings(key, list);
   }
-  if (!track || track.key !== key || !scene) return;  // the track changed while loading
+  if (token !== buildingsToken || !track || track.key !== key || !scene) return;
+  clearBuildings();
   buildBuildingMeshes(buildingCache[key]);
 }
  
@@ -2302,7 +2144,8 @@ function draw() {
     render3D(sx, sy);
     ctx.clearRect(0, 0, W, H);
   } else {
-    renderTopDown(W, H, sx, sy);
+    ctx.fillStyle = '#2e3b2e';
+    ctx.fillRect(0, 0, W, H);
   }
   try { drawMinimap(W, H); } catch (err) { console.error('Minimap failed', err); }
   try { drawMinimapOpponents(W, H); } catch (err) { console.error('Minimap opponents failed', err); }
@@ -2340,11 +2183,9 @@ function hud() {
     msg = 'Wall: you cannot leave the track.';
   }
   if (glFailed) {
-    msg = 'Third person could not start 3D graphics on this computer (see the tips below). Showing top-down.';
-  } else if (settings.cam === 'chase' && typeof THREE === 'undefined') {
-    msg = 'Third person needs the 3D library, which did not load. Check your internet connection. Showing top-down.';
-  } else if (!use3D() && settings.map && tilesOK === 0 && tilesFailed > 0) {
-    msg = 'Map tiles are not loading. Check your internet connection, or untick Map background.';
+    msg = 'The game needs 3D graphics, which could not start on this computer (see the tips below).';
+  } else if (typeof THREE === 'undefined') {
+    msg = 'The 3D library did not load. Check your internet connection.';
   }
   document.getElementById('msg').textContent = msg;
   document.getElementById('streetSign').textContent = car.street || 'Unnamed road';
@@ -2369,13 +2210,6 @@ function wireSettings() {
   document.getElementById('openSettings').onclick = () =>
     document.getElementById('settingsPanel').classList.toggle('open');
  
-  const cam = document.getElementById('cam');
-  cam.value = settings.cam;
-  cam.onchange = () => { settings.cam = cam.value; saveSettings(); };
- 
-  const map = document.getElementById('mapToggle');
-  map.checked = settings.map;
-  map.onchange = () => { settings.map = map.checked; saveSettings(); };
  
   const sound = document.getElementById('sound');
   sound.checked = settings.sound;
