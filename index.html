@@ -351,6 +351,8 @@ const RENDER = {
   DETAIL_CLEAR_M: 16,       // no trees or lamps closer than this to the track centre line (road and walls)
   DETAIL_MAX: 3000,         // most trees and lamps kept per track (thinned evenly beyond this)
   TREE_COLOUR: 0x3f7a3a,
+  SHOW_ELEV: true,          // heights along the track (shown only; the driving is unchanged yet)
+  ELEV_STEP_M: 30,          // a height is measured every this many metres along the loop
   LAMP_COLOUR: 0x5a5a5a,
 };
 const CHASE_DIST = RENDER.CHASE_DIST, CHASE_HEIGHT = RENDER.CHASE_HEIGHT, CHASE_FOCAL = RENDER.CHASE_FOCAL;
@@ -528,6 +530,7 @@ const STORAGE = {
   BUILDINGS_PREFIX: 'racer_buildings_',   // one entry per track area
   GREEN_PREFIX: 'racer_green_',           // water and parks, one entry per track area
   DETAIL_PREFIX: 'racer_detail_',         // trees and street lamps, one entry per track area
+  ELEV_PREFIX: 'racer_elev_',             // heights along the track, one entry per track
   BEST_PREFIX: 'racer_best_',      // best lap time per track
   GHOST_PREFIX: 'racer_ghost_',    // ghost lap per track
 };
@@ -550,7 +553,7 @@ let settings = loadSettings();
 settings.boost = 2.0;   // top speed is always at its maximum
 // Browser storage is small (a few MB). A write that does not fit removes the map caches of other areas
 // (they download again when needed), then tries once more. Returns false if it still does not fit.
-const CACHE_PREFIXES = [STORAGE.BUILDINGS_PREFIX, STORAGE.GREEN_PREFIX, STORAGE.DETAIL_PREFIX];
+const CACHE_PREFIXES = [STORAGE.BUILDINGS_PREFIX, STORAGE.GREEN_PREFIX, STORAGE.DETAIL_PREFIX, STORAGE.ELEV_PREFIX];
 function safeSetItem(key, value) {
   try { localStorage.setItem(key, value); return true; } catch (e) { /* full: free space below */ }
   for (const k of Object.keys(localStorage)) {
@@ -889,6 +892,7 @@ function setTrack(l) {
   clearGround();
   rebuildTrackGroup();
   document.getElementById('msg').textContent = `${track.name}: drive to start your lap.`;
+  loadElevation();
 }
  
 // Each player has a grid slot: 0 for the host, then 1, 2, 3 for the others.
@@ -1922,6 +1926,75 @@ function buildDetailMeshes(list) {
     detailGroup.add(mesh);
   }
   scene.add(detailGroup);
+}
+ 
+// ---------- Elevation along the track (from Open-Meteo) ----------
+// Phase 1: heights are measured and summarised only. The road, the car and the ground stay flat until the
+// terrain and the slope effects are added.
+const ELEV_URL = 'https://api.open-meteo.com/v1/elevation';
+let elevToken = 0;
+ 
+function elevationSamples() {
+  const out = [];
+  let next = 0;
+  track.P.forEach((p, i) => {
+    if (track.cum[i] >= next) { out.push(p); next += RENDER.ELEV_STEP_M; }
+  });
+  return out.map(p => [track.lat0 + p.y / track.ky, track.lon0 + p.x / track.kx]);
+}
+ 
+async function fetchElevations(points) {
+  const out = [];
+  for (let i = 0; i < points.length; i += 100) {
+    const chunk = points.slice(i, i + 100);
+    const url = `${ELEV_URL}?latitude=${chunk.map(p => p[0].toFixed(5)).join(',')}&longitude=${chunk.map(p => p[1].toFixed(5)).join(',')}`;
+    let got = null;
+    for (let attempt = 1; attempt <= 3 && !got; attempt++) {
+      try {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const j = await r.json();
+        if (Array.isArray(j.elevation) && j.elevation.length === chunk.length) got = j.elevation;
+      } catch (e) {
+        await sleep(2000 * attempt);
+      }
+    }
+    if (!got) return null;
+    out.push(...got);
+  }
+  return out;
+}
+ 
+function summariseElevation(h) {
+  let min = Infinity, max = -Infinity, gain = 0, loss = 0;
+  h.forEach((v, i) => {
+    min = Math.min(min, v);
+    max = Math.max(max, v);
+    if (i) {
+      const d = v - h[i - 1];
+      if (d > 0) gain += d; else loss -= d;
+    }
+  });
+  return { h, min: Math.round(min), max: Math.round(max), gain: Math.round(gain), loss: Math.round(loss) };
+}
+ 
+async function loadElevation() {
+  const key = track.key;
+  const token = ++elevToken;
+  track.elev = null;
+  if (!RENDER.SHOW_ELEV || key === TRAINING_KEY) return;
+  let h = null;
+  try { h = JSON.parse(localStorage.getItem(STORAGE.ELEV_PREFIX + key)); } catch (e) { h = null; }
+  if (!h) {
+    h = await fetchElevations(elevationSamples());
+    if (token !== elevToken || !track || track.key !== key || !h) return;
+    safeSetItem(STORAGE.ELEV_PREFIX + key, JSON.stringify(h));
+  }
+  if (token !== elevToken || !track || track.key !== key) return;
+  track.elev = summariseElevation(h);
+  const e = track.elev;
+  document.getElementById('msg').textContent =
+    `${track.name}: height ${e.min}–${e.max} m, climbs ${e.gain} m, descends ${e.loss} m. Drive to start your lap.`;
 }
  
 // ---------- Buildings (from OpenStreetMap footprints) ----------
