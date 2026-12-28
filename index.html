@@ -2025,13 +2025,15 @@ function polygonToPart(poly) {
 }
  
 // The pieces of a building that lie outside the road and shoulder zone.
+let trimFailures = 0;
 // Trims a building by the road zone. If the polygon library fails on odd geometry, the building is kept whole
 // instead of stopping the frame.
 function trimBuilding(pts, tg) {
   try {
     return trimBuildingClip(pts, tg);
   } catch (err) {
-    console.warn('Building trim failed; keeping the building whole', err);
+    // Logged once per session: a full warning for every building floods the console and slows the browser
+    if (!trimFailures++) console.warn('Some buildings could not be trimmed; they are kept whole.', err);
     return [polygonToPart([[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]])];
   }
 }
