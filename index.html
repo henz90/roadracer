@@ -347,6 +347,11 @@ const RENDER = {
   GREEN_HEIGHT: 0.01,       // height above the ground: under the road and shoulder
   WATER_COLOUR: 0x9ccbe8,
   PARK_COLOUR: 0xbfe3a6,
+  SHOW_DETAIL: true,        // trees and street lamps (false hides them)
+  DETAIL_CLEAR_M: 16,       // no trees or lamps closer than this to the track centre line (road and walls)
+  DETAIL_MAX: 3000,         // most trees and lamps kept per track (thinned evenly beyond this)
+  TREE_COLOUR: 0x3f7a3a,
+  LAMP_COLOUR: 0x5a5a5a,
 };
 const CHASE_DIST = RENDER.CHASE_DIST, CHASE_HEIGHT = RENDER.CHASE_HEIGHT, CHASE_FOCAL = RENDER.CHASE_FOCAL;
 const GROUND_ZOOM = RENDER.GROUND_ZOOM, GROUND_RADIUS = RENDER.GROUND_RADIUS;
@@ -522,6 +527,7 @@ const STORAGE = {
   FAVOURITES: 'racer_favs_v1',
   BUILDINGS_PREFIX: 'racer_buildings_',   // one entry per track area
   GREEN_PREFIX: 'racer_green_',           // water and parks, one entry per track area
+  DETAIL_PREFIX: 'racer_detail_',         // trees and street lamps, one entry per track area
   BEST_PREFIX: 'racer_best_',      // best lap time per track
   GHOST_PREFIX: 'racer_ghost_',    // ghost lap per track
 };
@@ -1707,8 +1713,11 @@ const greenDownloads = {};
  
 async function fetchGreen(box) {
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const list = await fetchGreenOnce(box);
-    if (list) return list;
+    try {
+      return await fetchGreenOnce(box);
+    } catch (e) {
+      if (e.limited) return null;
+    }
     if (attempt < 2) await sleep(4000);
   }
   return null;
@@ -1716,29 +1725,18 @@ async function fetchGreen(box) {
  
 async function fetchGreenOnce(box) {
   const b = `(${box.south},${box.west},${box.north},${box.east})`;
-  const q = `[out:json][timeout:60];(way["natural"="water"]${b};way["natural"="wood"]${b};way["leisure"="park"]${b};way["landuse"~"^(grass|forest|meadow|recreation_ground)$"]${b};);out geom;`;
-  for (const ep of GEN.OVERPASS) {
-    try {
-      const r = await fetch(ep, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'data=' + encodeURIComponent(q),
-      });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      return (j.elements || [])
-        .filter(w => w.geometry && w.geometry.length > 3 && w.tags)
-        .map(w => {
-          const g = w.geometry;
-          const closed = g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon;
-          return {
-            kind: w.tags.natural === 'water' ? 'water' : 'park',
-            ring: (closed ? g.slice(0, -1) : g).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]),
-          };
-        });
-    } catch (e) { /* try the next server */ }
-  }
-  return null;
+  const q = `[out:json][timeout:60];(way[\"natural\"=\"water\"]${b};way[\"natural\"=\"wood\"]${b};way[\"leisure\"=\"park\"]${b};way[\"landuse\"~\"^(grass|forest|meadow|recreation_ground)$\"]${b};);out geom;`;
+  const j = await overpassQuery(q);
+  return (j.elements || [])
+    .filter(w => w.geometry && w.geometry.length > 3 && w.tags)
+    .map(w => {
+      const g = w.geometry;
+      const closed = g[0].lat === g[g.length - 1].lat && g[0].lon === g[g.length - 1].lon;
+      return {
+        kind: w.tags.natural === 'water' ? 'water' : 'park',
+        ring: (closed ? g.slice(0, -1) : g).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]),
+      };
+    });
 }
  
 function loadStoredGreen(key) {
@@ -1808,6 +1806,113 @@ function buildGreenMeshes(list) {
   scene.add(greenGroup);
 }
  
+// ---------- Trees and street lamps (from OpenStreetMap) ----------
+// Trees and lamps are single points, drawn as instanced shapes (one draw call per type).
+// Anything within DETAIL_CLEAR_M of the track is left out, so nothing stands on the road.
+ 
+let detailFor = null, detailGroup = null, detailToken = 0, detailMats = null, detailGeo = null;
+const detailCache = {};
+const detailDownloads = {};
+ 
+async function fetchDetail(box) {
+  const b = `(${box.south},${box.west},${box.north},${box.east})`;
+  const q = `[out:json][timeout:60];(node["natural"="tree"]${b};node["highway"="street_lamp"]${b};);out;`;
+  try {
+    const j = await overpassQuery(q);
+    let list = (j.elements || [])
+      .filter(n => n.lat != null && n.lon != null)
+      .map(n => ({
+        kind: n.tags && n.tags.highway === 'street_lamp' ? 'lamp' : 'tree',
+        lat: +n.lat.toFixed(6),
+        lon: +n.lon.toFixed(6),
+      }));
+    if (list.length > RENDER.DETAIL_MAX) {
+      const step = list.length / RENDER.DETAIL_MAX;
+      list = Array.from({ length: RENDER.DETAIL_MAX }, (_, i) => list[Math.floor(i * step)]);
+    }
+    return list;
+  } catch (e) {
+    return null;
+  }
+}
+ 
+function loadStoredDetail(key) {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE.DETAIL_PREFIX + key)) || null;
+  } catch (e) {
+    return null;
+  }
+}
+ 
+function storeDetail(key, list) {
+  try {
+    localStorage.setItem(STORAGE.DETAIL_PREFIX + key, JSON.stringify(list));
+  } catch (e) { /* storage full: shown for this session only */ }
+}
+ 
+async function rebuildDetail() {
+  const key = track.key;
+  const token = ++detailToken;
+  detailFor = key;
+  clearDetail();
+  if (!RENDER.SHOW_DETAIL || key === TRAINING_KEY) return;
+  if (!detailCache[key]) detailCache[key] = loadStoredDetail(key) || undefined;
+  if (!detailCache[key]) {
+    if (!detailDownloads[key]) detailDownloads[key] = fetchDetail(trackBoundsLatLng());
+    const list = await detailDownloads[key];
+    delete detailDownloads[key];
+    if (token !== detailToken || !track || track.key !== key) return;
+    if (!list) return;
+    detailCache[key] = list;
+    storeDetail(key, list);
+  }
+  if (token !== detailToken || !track || track.key !== key || !scene) return;
+  clearDetail();
+  buildDetailMeshes(detailCache[key]);
+}
+ 
+function clearDetail() {
+  if (detailGroup && scene) scene.remove(detailGroup);
+  detailGroup = null;
+}
+ 
+function buildDetailMeshes(list) {
+  if (!detailGeo) {
+    const tree = new THREE.ConeGeometry(2.4, 7, 7);
+    tree.translate(0, 3.5, 0);
+    const lamp = new THREE.CylinderGeometry(0.12, 0.15, 7, 6);
+    lamp.translate(0, 3.5, 0);
+    detailGeo = { tree, lamp };
+    detailMats = {
+      tree: new THREE.MeshLambertMaterial({ color: RENDER.TREE_COLOUR }),
+      lamp: new THREE.MeshLambertMaterial({ color: RENDER.LAMP_COLOUR }),
+    };
+  }
+  const tg = buildTrackGrid();
+  const spots = { tree: [], lamp: [] };
+  for (const d of list) {
+    const x = (d.lon - track.lon0) * track.kx;
+    const y = (d.lat - track.lat0) * track.ky;
+    if (nearCorridor(tg, x, y, RENDER.DETAIL_CLEAR_M)) continue;
+    spots[d.kind].push([x, y]);
+  }
+  detailGroup = new THREE.Group();
+  const m = new THREE.Matrix4();
+  for (const kind of ['tree', 'lamp']) {
+    const pts = spots[kind];
+    if (!pts.length) continue;
+    const mesh = new THREE.InstancedMesh(detailGeo[kind], detailMats[kind], pts.length);
+    pts.forEach(([x, y], i) => {
+      m.makeTranslation(x, 0, -y);            // same coordinates as the track: z = -y
+      mesh.setMatrixAt(i, m);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.frustumCulled = false;               // one shape stands in for thousands: skip the bounds check
+    detailGroup.add(mesh);
+  }
+  scene.add(detailGroup);
+}
+ 
 // ---------- Buildings (from OpenStreetMap footprints) ----------
 let buildingsFor = null, buildingGroup = null, buildingItems = [], buildingMats = null;
 const buildingCache = {};   // area key -> building footprints, kept in memory
@@ -1834,33 +1939,25 @@ function trackBoundsLatLng() {
 // The map servers are often busy, so the building download is retried a few times.
 async function fetchBuildings(box) {
   for (let attempt = 1; attempt <= 3; attempt++) {
-    const list = await fetchBuildingsOnce(box);
-    if (list) return list;
+    try {
+      return await fetchBuildingsOnce(box);
+    } catch (e) {
+      if (e.limited) return null;
+    }
     if (attempt < 3) await sleep(4000 * attempt);
   }
   return null;
 }
  
 async function fetchBuildingsOnce(box) {
-  const q = `[out:json][timeout:60];(way["building"](${box.south},${box.west},${box.north},${box.east}););out geom;`;
-  for (const ep of GEN.OVERPASS) {
-    try {
-      const r = await fetch(ep, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: 'data=' + encodeURIComponent(q),
-      });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const j = await r.json();
-      return (j.elements || [])
-        .filter(w => w.geometry && w.geometry.length > 3)
-        .map(w => ({
-          h: buildingHeight(w.tags || {}),
-          ring: w.geometry.slice(0, -1).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]),
-        }));
-    } catch (e) { /* try the next server */ }
-  }
-  return null;
+  const q = `[out:json][timeout:60];(way[\"building\"](${box.south},${box.west},${box.north},${box.east}););out geom;`;
+  const j = await overpassQuery(q);
+  return (j.elements || [])
+    .filter(w => w.geometry && w.geometry.length > 3)
+    .map(w => ({
+      h: buildingHeight(w.tags || {}),
+      ring: w.geometry.slice(0, -1).map(p => [+p.lat.toFixed(6), +p.lon.toFixed(6)]),
+    }));
 }
  
 function clearBuildings() {
@@ -2145,6 +2242,7 @@ function render3D(shakeX, shakeY) {
   if (!trackGroup) rebuildTrackGroup();
   if (track && buildingsFor !== track.key) rebuildBuildings();
   if (track && greenFor !== track.key) rebuildGreen();
+  if (track && detailFor !== track.key) rebuildDetail();
   updateBuildings();
   if (typeof updateRemoteCars === 'function') updateRemoteCars();
   updateGround();
@@ -2409,6 +2507,39 @@ function saveFavs() { localStorage.setItem(STORAGE.FAVOURITES, JSON.stringify(fa
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function wrapAng(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
  
+// ---------- Map-server requests ----------
+// Every Overpass request goes through here: one at a time, with a short gap between them. A "limit" reply is
+// not retried, because each retry counts against the limit too.
+const OVERPASS_LIMIT_MSG = 'The map servers are limiting requests right now. Wait a minute, then try again.';
+let overpassChain = Promise.resolve();
+ 
+function overpassQuery(q) {
+  const run = overpassChain.then(() => overpassRaw(q));
+  overpassChain = run.then(() => sleep(2000), () => sleep(2000));
+  return run;
+}
+ 
+async function overpassRaw(q) {
+  let limited = false;
+  for (const ep of GEN.OVERPASS) {
+    let r;
+    try {
+      r = await fetch(ep, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(q),
+      });
+    } catch (e) { continue; }
+    const text = await r.text();
+    if (r.status === 429 || /quota|rate.?limit|too many requests/i.test(text.slice(0, 800))) { limited = true; continue; }
+    if (!r.ok) continue;
+    try { return JSON.parse(text); } catch (e) { continue; }
+  }
+  const err = new Error(limited ? OVERPASS_LIMIT_MSG : 'The map servers did not respond.');
+  err.limited = limited;
+  throw err;
+}
+ 
 // ---------- Place search ----------
 async function geocodeOnce(q) {
   let r;
@@ -2437,21 +2568,14 @@ async function geocode(q) {
  
 // ---------- Roads from OpenStreetMap ----------
 async function fetchRoads(lat, lon) {
-  const q = `[out:json][timeout:60];(way(around:${GEN.RADIUS_M},${lat},${lon})["highway"~"^(${GEN.HWY})$"]["service"!~"^(parking_aisle|driveway)$"];);out geom;`;
+  const q = `[out:json][timeout:60];(way(around:${GEN.RADIUS_M},${lat},${lon})[\"highway\"~\"^(${GEN.HWY})$\"][\"service\"!~\"^(parking_aisle|driveway)$\"];);out geom;`;
   for (let attempt = 1; attempt <= 3; attempt++) {
-    for (const ep of GEN.OVERPASS) {
-      try {
-        const r = await fetch(ep, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-          body: 'data=' + encodeURIComponent(q),
-        });
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        const j = await r.json();
-        return j.elements || [];
-      } catch (e) {
-        setStatus(`Road server busy, trying another (attempt ${attempt} of 3)…`);
-      }
+    try {
+      const j = await overpassQuery(q);
+      return j.elements || [];
+    } catch (e) {
+      if (e.limited) throw e;
+      setStatus(`Road server busy (attempt ${attempt} of 3)…`);
     }
     await sleep(10000 * attempt);
   }
