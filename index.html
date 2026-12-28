@@ -63,7 +63,7 @@
     #gModel { height: 200px; }
     .menu-status { font-size: 13px; }
   }
-
+ 
   .garage-head { display: flex; align-items: center; gap: 24px; flex-wrap: wrap; }
   .garage-head h1 { margin: 0; font-size: 26px; }
   .budget { margin-left: auto; min-width: 240px; }
@@ -106,6 +106,18 @@
   .lobby-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .lobby-waiting { flex: 1; font-size: 13px; opacity: 0.8; }
   #mpReady.is-ready { background: #34d058; color: #06210f; font-weight: bold; }
+  .laps-pick { font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  .laps-pick select { font-size: 14px; padding: 6px; }
+  .room-preview { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; width: 100%; background: #1b232b; border-radius: 10px; padding: 14px; }
+  .room-preview canvas { width: 230px; height: 150px; border-radius: 6px; }
+  .room-preview p { margin: 4px 0; font-size: 14px; }
+  .room-actions { display: flex; gap: 10px; margin-top: 10px; }
+  .results { position: fixed; inset: 0; z-index: 12; display: flex; align-items: center; justify-content: center; background: rgba(8,12,16,0.8); }
+  .results-card { background: #1b232b; border-radius: 12px; padding: 24px 28px; min-width: 320px; box-shadow: 0 8px 30px rgba(0,0,0,0.6); }
+  .results-list { padding-left: 22px; font-size: 16px; line-height: 1.9; }
+  .results-list li.winner { color: #ffd34d; font-weight: bold; }
+  .results-actions { display: flex; gap: 10px; margin-top: 16px; justify-content: flex-end; }
+  .results-actions button { padding: 8px 14px; border: none; border-radius: 6px; cursor: pointer; background: #26313b; color: #eee; }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; margin-top: 18px; }
   .card { position: relative; padding: 10px; border-radius: 10px; background: #1b232b; border: 2px solid transparent; cursor: pointer; }
   .card:hover { border-color: #4ab3ff; }
@@ -202,9 +214,25 @@
       <li id="step3">Everyone presses Ready, and the race starts</li>
     </ol>
     <div class="room-controls">
+      <label class="laps-pick">Laps
+        <select id="hostLaps">
+          <option value="1">1</option><option value="2">2</option><option value="3" selected>3</option>
+          <option value="4">4</option><option value="5">5</option>
+        </select>
+      </label>
       <button id="mpHost">Host a room</button>
       <input id="mpCode" placeholder="Room code" maxlength="5">
       <button id="mpJoin">Join</button>
+    </div>
+    <div id="roomPreview" class="room-preview" hidden>
+      <canvas id="previewMap" width="230" height="150"></canvas>
+      <div>
+        <div id="previewInfo"></div>
+        <div class="room-actions">
+          <button id="confirmJoin">Join this room</button>
+          <button id="cancelJoin">Cancel</button>
+        </div>
+      </div>
     </div>
     <div id="lobby" class="lobby" hidden>
       <div class="lobby-head">
@@ -257,6 +285,16 @@
   </div>
 </div>
 <div id="wrongWay" hidden>WRONG WAY</div>
+<div id="results" class="results" hidden>
+  <div class="results-card">
+    <h2 id="resultsTitle"></h2>
+    <ol id="resultsList" class="results-list"></ol>
+    <div class="results-actions">
+      <button id="resultsAgain">Race again</button>
+      <button id="resultsBack">Back</button>
+    </div>
+  </div>
+</div>
 <div id="streetSign">Unnamed road</div>
 <div id="startLights" hidden>
   <div class="lamp-row">
@@ -269,7 +307,7 @@
 <div id="msg">Load a favourites file to start.</div>
 <canvas id="gl"></canvas>
 <canvas id="c"></canvas>
-
+ 
 <script>
 // ---------- Canvases and 3D state (declared first so resize() can use them) ----------
 const cv = document.getElementById('c');
@@ -287,7 +325,7 @@ function resize() {
 }
 addEventListener('resize', resize);
 resize();
-
+ 
 // ---------- Tuning constants ----------
 const HALF_WIDTH = 9;          // metres: road is 18 m wide
 const SHOULDER = 6;            // metres of drivable grass beyond the road edge
@@ -310,7 +348,7 @@ const STICK_DEADZONE = 0.12;   // controller stick: ignore movement smaller than
 const STICK_CURVE = 1.6;       // controller stick: >1 gives finer control near the centre
 const TILE_URL = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
 function tileUrl(z, x, y) { return TILE_URL.replace('{z}', z).replace('{y}', y).replace('{x}', x); }
-
+ 
 // Driving grip and steering lock.
 const DRIVE = { grip: 1.2, lock: 1.0 };
 // ---------- Driving tuning (stage 1 of the refactor) ----------
@@ -351,7 +389,7 @@ const DRIVING = {
   WALL_TURN_TO_FOLLOW: 0.5,
   WALL_SCRAPE_DAMPING: 6,
 };
-
+ 
 // ============================================================================
 // COLLISIONS
 // Cars are solid rigid bodies with mass, velocity and rotation. When two cars touch:
@@ -362,7 +400,7 @@ const DRIVING = {
 // Other players' positions are predicted forward from their last report. Each player's game
 // resolves its own car, and the other side does the same for theirs.
 // ============================================================================
-
+ 
 const COLLISION = {
   CAR_RADIUS: 2.0,                // metres: the car's effective contact radius
   CAR_BASE_MASS_KG: 1300,         // a standard car
@@ -386,7 +424,7 @@ const PREDICTION_MAX_AGE = COLLISION.PREDICTION_MAX_AGE;
 const IMPACT_FULL_IMPULSE = COLLISION.IMPACT_FULL_IMPULSE;
 const IMPACT_MIN_STRENGTH = COLLISION.IMPACT_MIN_STRENGTH;
 const MASS_REDUCTION_PER_LEVEL = COLLISION.MASS_REDUCTION_PER_LEVEL;
-
+ 
 // Cars are solid rigid bodies with mass, velocity and rotation. When two cars touch:
 //  - they push apart in proportion to their masses,
 //  - they exchange momentum along the contact normal (a bouncy hit, set by RESTITUTION),
@@ -394,57 +432,57 @@ const MASS_REDUCTION_PER_LEVEL = COLLISION.MASS_REDUCTION_PER_LEVEL;
 //  - off-centre contact turns the car, because the impulse acts away from its centre.
 // Other players' positions are predicted forward from their last report, so the contact
 // happens where the other car really is. Each player's game resolves its own car.
-
+ 
 function carMassKg() {
   return CAR_BASE_MASS_KG * (1 - MASS_REDUCTION_PER_LEVEL * garage.upgrades.mass);
 }
-
+ 
 function resolveCollisions() {
   const now = performance.now();
   for (const id in MP.players) {
     const other = MP.players[id];
     const age = Math.min(PREDICTION_MAX_AGE, (now - other.seen) / 1000);
     if (age > MP_STALE_MS / 1000) continue;
-
+ 
     // Predict where the other car is now, from its last report
     const ox = other.x + other.v * Math.cos(other.h) * age;
     const oy = other.y + other.v * Math.sin(other.h) * age;
     const ovx = other.v * Math.cos(other.h), ovy = other.v * Math.sin(other.h);
-
+ 
     const dx = car.x - ox, dy = car.y - oy;
     const dist = Math.hypot(dx, dy);
     const minDistance = 2 * CAR_RADIUS;
     if (dist === 0 || dist >= minDistance) continue;
-
+ 
     const nx = dx / dist, ny = dy / dist;            // contact normal, from the other car to ours
     const tx = -ny, ty = nx;                         // contact tangent
     const m1 = carMassKg(), m2 = other.mass || CAR_BASE_MASS_KG;
     const invM = 1 / m1 + 1 / m2;
-
+ 
     // Push apart, sharing the overlap by mass
     const overlap = minDistance - dist;
     car.x += nx * overlap * (m2 / (m1 + m2));
     car.y += ny * overlap * (m2 / (m1 + m2));
-
+ 
     // Relative velocity at the contact
     const rvx = car.vx - ovx, rvy = car.vy - ovy;
     const closing = rvx * nx + rvy * ny;
     if (closing >= 0) continue;                      // already separating
-
+ 
     // Normal impulse: the bounce
     const jn = -(1 + RESTITUTION) * closing / invM;
-
+ 
     // Friction impulse: the rubbing, limited by the normal impulse (Coulomb friction)
     const slide = rvx * tx + rvy * ty;
     let jt = -slide / invM;
     const jtMax = FRICTION * jn;
     jt = Math.max(-jtMax, Math.min(jtMax, jt));
-
+ 
     // Apply to our car: the normal and friction impulses change our velocity
     const Jx = jn * nx + jt * tx, Jy = jn * ny + jt * ty;
     car.vx += Jx / m1;
     car.vy += Jy / m1;
-
+ 
     // Off-centre contact: the contact point is on our front or side, so the impulse turns us.
     // Contact point relative to our centre, in our frame, from which side we were hit.
     const fwdX = Math.cos(car.h), fwdY = Math.sin(car.h);
@@ -459,10 +497,24 @@ function resolveCollisions() {
     if (strength > IMPACT_MIN_STRENGTH) triggerImpact(strength, car.x - nx * CAR_RADIUS, car.y - ny * CAR_RADIUS);
   }
 }
-
-
-
+ 
+ 
+ 
 // ---------- Settings, saved between sessions ----------
+// ---------- Saved data ----------
+// Every key the game writes to the browser's storage. Changing a value here loses that saved data,
+// so the values must stay as they are.
+const STORAGE = {
+  PREFIX: 'racer_',               // every key starts with this; "clear all saved data" removes them
+  SETTINGS: 'racer_settings',
+  GARAGE: 'racer_garage_v2',
+  AREAS: 'racer_areas_v1',        // saved track areas and their loops
+  FAVOURITES: 'racer_favs_v1',
+  BUILDINGS_PREFIX: 'racer_buildings_',   // one entry per track area
+  BEST_PREFIX: 'racer_best_',      // best lap time per track
+  GHOST_PREFIX: 'racer_ghost_',    // ghost lap per track
+};
+ 
 const DEFAULTS = {
   boost: 2.0, preset: 'assisted', cam: 'chase', map: true, sound: true,
   reduceMotion: false, highContrast: false,
@@ -471,7 +523,7 @@ const DEFAULTS = {
 };
 function loadSettings() {
   try {
-    const s = JSON.parse(localStorage.getItem('racer_settings') || '{}');
+    const s = JSON.parse(localStorage.getItem(STORAGE.SETTINGS) || '{}');
     return { ...DEFAULTS, ...s, keys: { ...DEFAULTS.keys, ...(s.keys || {}) } };
   } catch (e) {
     return JSON.parse(JSON.stringify(DEFAULTS));
@@ -480,8 +532,8 @@ function loadSettings() {
 let settings = loadSettings();
 settings.boost = 2.0;   // top speed is always at its maximum
 settings.cam = 'chase'; // third person is the only view for now
-function saveSettings() { localStorage.setItem('racer_settings', JSON.stringify(settings)); }
-
+function saveSettings() { localStorage.setItem(STORAGE.SETTINGS, JSON.stringify(settings)); }
+ 
 // ---------- Inputs ----------
 const keys = {};
 let waitingAction = null;          // set while the player is choosing a new key
@@ -504,7 +556,7 @@ addEventListener('keydown', e => {
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
 function keyDown(action) { return settings.keys[action].some(c => keys[c]); }
-
+ 
 function getPad() {
   const pads = navigator.getGamepads ? navigator.getGamepads() : [];
   for (const p of pads) if (p && p.connected) return p;
@@ -512,11 +564,11 @@ function getPad() {
 }
 addEventListener('gamepadconnected', () => { document.getElementById('pad').textContent = 'Gamepad: connected'; });
 addEventListener('gamepaddisconnected', () => { document.getElementById('pad').textContent = 'Gamepad: none connected'; });
-
+ 
 // Reads keyboard and controller together. The stick is shaped with a deadzone and a curve,
 // so small movements are precise and full lock is still available.
 let keyboardSteerLevel = 0;   // how far the keyboard has turned the wheel, from -1 to 1
-
+ 
 function readInput(dt) {
   const pad = getPad();
   let throttle = keyDown('up') ? 1 : 0;
@@ -545,9 +597,9 @@ function readInput(dt) {
   prevRestart = restart;
   return { throttle, brake, steer, restartPressed };
 }
-
+ 
 // ---------- Loading ----------
-
+ 
 document.getElementById('file').onchange = e => {
   const f = e.target.files[0];
   if (!f) return;
@@ -564,21 +616,21 @@ document.getElementById('file').onchange = e => {
   };
   reader.readAsText(f);
 };
-
+ 
 let loops = [];
 let track = null;    // the loaded track
 let car = null;      // the car's position, speed and state
 let running = false, clock = 0, lapStart = 0, laps = 0, lastLap = null, bestLap = null;
 let bestKey = null;  // localStorage key for this track's best time
 let paused = true;   // true while the menu is open
-
+let raceFinished = false;   // true once this player has crossed the finish line
+ 
 // The garage: paint, and tuning multipliers (1 = standard). Saved between sessions.
 const GARAGE_DEFAULTS = {
   paint: '#e33333', stripe: null, stripeColour: '#ffffff',
   upgrades: { engine: 0, topSpeed: 0, brakes: 0, aero: 0, steerLock: 0, steerResponse: 0, grip: 0, wheelbase: 0, mass: 0 },
 };
-const GARAGE_KEY = 'racer_garage_v2';
-
+ 
 // Turns the point-buy levels into the multipliers the driving code reads (1 = basic car).
 function withTuning(g) {
   const u = g.upgrades;
@@ -592,11 +644,11 @@ function withTuning(g) {
   g.wheelbase = 1 - 0.05 * u.wheelbase;
   return g;
 }
-
+ 
 function loadGarage() {
   let saved = {};
   try {
-    saved = JSON.parse(localStorage.getItem(GARAGE_KEY)) || {};
+    saved = JSON.parse(localStorage.getItem(STORAGE.GARAGE)) || {};
   } catch (e) {
     saved = {};
   }
@@ -604,7 +656,7 @@ function loadGarage() {
   return withTuning(g);
 }
 let garage = loadGarage();
-
+ 
 // Paint as numbers for the 3D materials.
 function paintColours() {
   return {
@@ -612,12 +664,12 @@ function paintColours() {
     stripe: garage.stripe ? parseInt(garage.stripe.slice(1), 16) : null,
   };
 }
-
+ 
 // Third-person (3D) is used only when chosen, the 3D library loaded, and WebGL works.
 function use3D() {
   return settings.cam === 'chase' && typeof THREE !== 'undefined' && !glFailed;
 }
-
+ 
 function loadList(items) {
   items = items.slice().sort((a, b) => b.score - a.score);
   loops = items;
@@ -635,9 +687,9 @@ function loadList(items) {
   document.getElementById('restart').disabled = false;
   document.getElementById('restart').onclick = () => { if (!inMultiplayerRoom()) reset(); };
 }
-
+ 
 // ---------- Geometry helpers ----------
-
+ 
 function mercator(lat, lon, z) {
   const n = 256 * Math.pow(2, z);
   const gx = (lon + 180) / 360 * n;
@@ -645,7 +697,7 @@ function mercator(lat, lon, z) {
   const gy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
   return { gx, gy };
 }
-
+ 
 // Local metres around the loop's first point. Accurate to a few cm over a few km.
 function metresPerDegree(lat0) {
   const p = lat0 * Math.PI / 180;
@@ -653,7 +705,7 @@ function metresPerDegree(lat0) {
   const kx = 111412.84 * Math.cos(p) - 93.5 * Math.cos(3 * p) + 0.118 * Math.cos(5 * p);
   return { kx, ky };
 }
-
+ 
 function arcLengths(pts) {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) {
@@ -661,7 +713,7 @@ function arcLengths(pts) {
   }
   return cum;
 }
-
+ 
 // Resample a closed ring to points about `step` metres apart.
 function resampleRing(P, step) {
   const C = P.concat([P[0]]);
@@ -679,7 +731,7 @@ function resampleRing(P, step) {
   }
   return out;
 }
-
+ 
 // Average each point with its neighbours within `half` samples along the ring, so every
 // bend is gentler than the road is wide and the edges never fold over.
 function smoothArc(P, half) {
@@ -694,7 +746,7 @@ function smoothArc(P, half) {
     return { x: sx / c, y: sy / c };
   });
 }
-
+ 
 // Unit normal at each point of a closed ring, averaged from the neighbouring segments.
 function ringNormals(P) {
   const N = P.length, segN = [];
@@ -713,7 +765,7 @@ function ringNormals(P) {
   }
   return out;
 }
-
+ 
 // Pick a start on a straight stretch, with straight road both ahead and behind, and
 // with no other part of the loop nearby (so the start is never on a junction).
 function chooseStart(pts) {
@@ -736,14 +788,14 @@ function chooseStart(pts) {
     while (j < C.length - 1 && C[j] < arcPos) j++;
     return j;
   };
-
+ 
   let best = { score: Infinity, i: 0 };
   for (let i = 0; i < N; i++) {
     const base = N + i;
     const ahead = indexAt(C[base] + 100);
     const behind = indexAt(C[base] - 100);
     const bend = straight(base, ahead) + straight(behind, base);
-
+ 
     let clear = Infinity;
     for (let k = 0; k < N; k++) {
       let da = Math.abs(cum[k] - cum[i]);
@@ -758,7 +810,7 @@ function chooseStart(pts) {
   }
   return best.i;
 }
-
+ 
 // Binary search: first index whose value is >= target, in a sorted array.
 function firstAtLeast(arr, target) {
   let lo = 0, hi = arr.length;
@@ -768,9 +820,9 @@ function firstAtLeast(arr, target) {
   }
   return lo;
 }
-
+ 
 // ---------- Loading a track ----------
-
+ 
 function setTrack(l) {
   const lat0 = l.latlng[0][0], lon0 = l.latlng[0][1];
   const { kx, ky } = metresPerDegree(lat0);
@@ -778,21 +830,21 @@ function setTrack(l) {
   pts = pts.slice(0, -1);
   pts = smoothArc(resampleRing(pts, 2), 10);   // evenly spaced, rounded corners
   const closedRaw = pts.concat([pts[0]]);
-
+ 
   const k = chooseStart(closedRaw);
   pts = pts.slice(k).concat(pts.slice(0, k));
   pts.push({ ...pts[0] });
-
+ 
   const cum = arcLengths(pts);
   let m = 1;
   while (m < pts.length - 1 && cum[m] < 30) m++;
   const startH = Math.atan2(pts[m].y - pts[0].y, pts[m].x - pts[0].x);
-
+ 
   const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
   const bounds = { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
   const mpp = 156543.03392 * Math.cos(lat0 * Math.PI / 180) / Math.pow(2, TILE_ZOOM);
   const P = pts.slice(0, -1);
-
+ 
   track = { key: l.key, name: l.name || 'Loop', pts, P, Nrm: ringNormals(P), cum,
             length: cum[cum.length - 1], startH, bounds, lat0, lon0, kx, ky, mpp,
             meta: { score: l.score, length_km: l.length_km, corners: l.corners, straights: l.straights } };
@@ -800,10 +852,10 @@ function setTrack(l) {
     name: s.name,
     pts: s.pts.map(([la, lo]) => ({ x: (lo - lon0) * kx, y: (la - lat0) * ky })),
   }));
-  bestKey = 'racer_best_' + l.key;
+  bestKey = STORAGE.BEST_PREFIX + l.key;
   track.streetNames = labelTrackPoints(track.pts, track.streets);
   track.record = l;
-  ghostKey = 'racer_ghost_' + l.key;
+  ghostKey = STORAGE.GHOST_PREFIX + l.key;
   bestLap = parseFloat(localStorage.getItem(bestKey)) || null;
   ghost = loadGhost();
   reset();
@@ -811,10 +863,10 @@ function setTrack(l) {
   rebuildTrackGroup();
   document.getElementById('msg').textContent = `${track.name}: drive to start your lap.`;
 }
-
+ 
 // Each player has a grid slot: 0 for the host, then 1, 2, 3 for the others.
 let gridSlot = 0;
-
+ 
 // Starting position for a slot: two abreast, one row behind the next, behind the start line.
 function gridPose(slot) {
   const L = track.length;
@@ -827,7 +879,7 @@ function gridPose(slot) {
   const dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy) || 1;
   return { x: p.x - dy / len * lane * 3, y: p.y + dx / len * lane * 3, h: Math.atan2(dy, dx) };
 }
-
+ 
 function reset() {
   if (!track) return;
   const pose = gridPose(gridSlot);
@@ -836,12 +888,41 @@ function reset() {
           gx: x, gy: y, onRoad: true, onShoulder: false };
   running = false; clock = 0; lapStart = 0; laps = 0; lastLap = null;
   lapRec = []; lastRec = -1;
+  raceFinished = false;
+  refreshPaused();
   sparks = [];
   shake = 0;
 }
-
+ 
 // ---------- Track geometry ----------
-
+// Give every point of the track the name of the nearest saved street segment.
+function labelTrackPoints(pts, streets) {
+  return pts.map(p => {
+    let best = { d: Infinity, name: '' };
+    for (const s of streets || []) {
+      for (let i = 0; i < s.pts.length - 1; i++) {
+        const ax = s.pts[i].x, ay = s.pts[i].y;
+        const dx = s.pts[i + 1].x - ax, dy = s.pts[i + 1].y - ay;
+        const L2 = dx * dx + dy * dy;
+        const t = L2 ? Math.max(0, Math.min(1, ((p.x - ax) * dx + (p.y - ay) * dy) / L2)) : 0;
+        const d = Math.hypot(p.x - (ax + t * dx), p.y - (ay + t * dy));
+        if (d < best.d) best = { d, name: s.name };
+      }
+    }
+    return best.name;
+  });
+}
+ 
+// The street name at a given distance along the loop.
+function streetAtArc(s) {
+  if (!track.streetNames || !track.streetNames.length) return '';
+  const i = firstAtLeast(track.cum, s);
+  return track.streetNames[Math.min(i, track.streetNames.length - 1)];
+}
+ 
+// Screen position of a track point in the 3D view, or null if it is behind the camera or off screen.
+ 
+ 
 // Closest point on the track to (x, y). If sRef is given, only track sections within
 // SECTION_WINDOW metres of sRef (going round the loop either way) are considered.
 function nearestOn(x, y, sRef) {
@@ -865,21 +946,21 @@ function nearestOn(x, y, sRef) {
   if (best.d === Infinity && sRef !== null) return nearestOn(x, y, null);
   return best;
 }
-
+ 
 // ---------- Driving model ----------
 // Racing-game arcade physics:
 //  - Steering lock shrinks with speed, so the wheel can't snap at high speed.
 //  - Sideways grip is limited: too fast into a corner and the car pushes wide, then grip pulls it back.
 //  - Walls bounce the car back, keep its momentum along the wall, and turn it to follow.
 //  - Scraping along a wall costs speed, so a wall is never a free ride.
-
+ 
 // Engine push at a given speed: strongest from a standstill, fading towards the cap.
 // The speed slider adds extra push only at high speed, so pull-away is unchanged.
 function enginePush(u, cap, boost) {
   const x = Math.max(0, Math.min(1, u / cap));
   return DRIVING.ENGINE_PUSH * (1 - x) * (1 + (boost - 1) * x);
 }
-
+ 
 // The speed the car settles at with the throttle held down, found by bisection.
 function terminalSpeed(cap, boost) {
   const netAccel = u => enginePush(u, cap, boost) * garage.engine - DRIVING.ROLLING_ROAD * Math.tanh(u / 0.5) - DRIVING.AIR_DRAG * garage.aero * u * u;
@@ -891,17 +972,17 @@ function terminalSpeed(cap, boost) {
   }
   return lo;
 }
-
+ 
 function steerLock(u) {
   return 0.7 * (1 - 0.1 * Math.min(1, Math.abs(u) / 45));
 }
-
+ 
 // Per-frame events for feedback (shake, sparks, sound).
 let frameImpact = 0;     // 0..1, how hard the car hit a wall this frame
 let wallScrape = false;  // touching a wall this frame
 let frameImpactX = 0, frameImpactY = 0;   // where on the track the car hit the wall
 let wallCooldown = 0;                     // stops one impact repeating on every frame
-
+ 
 function update(dt) {
   const inp = readInput(dt);
   const here = nearestOn(car.x, car.y, car.s);
@@ -909,17 +990,17 @@ function update(dt) {
   const onShoulder = !onRoad && here.d <= WALL;
   const P = DRIVE;
   const boost = settings.boost;
-
+ 
   const maxFwd = (onRoad ? DRIVING.TOP_SPEED_ROAD : DRIVING.TOP_SPEED_SHOULDER) * boost * garage.topSpeed;   // top speed scales with the slider
   const maxRev = onRoad ? DRIVING.REVERSE_SPEED_ROAD : DRIVING.REVERSE_SPEED_SHOULDER;
   const grip = (onRoad ? DRIVING.GRIP_ROAD : DRIVING.GRIP_SHOULDER) * P.grip * garage.grip;     // how quickly sideways slide is recovered
   const gMax = (onRoad ? G_ROAD : G_SHOULDER) * P.grip * garage.grip;
-
+ 
   // Speed along and across the car, from the current heading and velocity.
   let fx = Math.cos(car.h), fy = Math.sin(car.h);
   let u = car.vx * fx + car.vy * fy;
   let w = -car.vx * fy + car.vy * fx;
-
+ 
   // Engine: strong at low speed, fading to nothing at top speed. Brakes. Friction.
   let a = 0;
   a += enginePush(Math.max(0, u), maxFwd, boost) * garage.engine * inp.throttle * (onRoad ? 1 : DRIVING.SHOULDER_ENGINE_FACTOR);
@@ -929,16 +1010,16 @@ function update(dt) {
   u += a * dt;
   if (u > maxFwd) u = Math.max(maxFwd, u - DRIVING.OVER_TOP_SPEED_DECAY * dt);
   if (u < -maxRev) u = Math.min(-maxRev, u + DRIVING.REVERSE_RECOVERY * dt);
-
+ 
   // Steering: smoothed, with lock that depends on speed and the chosen preset.
   car.steer += (inp.steer * steerLock(u) * P.lock * garage.steerLock - car.steer) * Math.min(1, DRIVING.STEER_RESPONSE * garage.steerResponse * dt);
-
+ 
   // Turning rate from the steering, limited by grip. Past the grip limit the car turns less
   // than the wheels ask for, so it pushes wide instead of snapping round.
   let yaw = u * Math.tan(car.steer) / (WHEELBASE * garage.wheelbase);
   const latAcc = Math.abs(u * yaw);
   if (latAcc > gMax) yaw *= gMax / latAcc;
-
+ 
   // Velocity in the world, then turn the car. The velocity keeps its direction,
   // so the car slides by the amount it has turned; grip then pulls it back into line.
   let vx = u * fx - w * fy;
@@ -952,12 +1033,12 @@ function update(dt) {
   car.vx = u2 * nx - w2 * ny;
   car.vy = u2 * ny + w2 * nx;
   car.v = u2;                                   // signed forward speed (for the display)
-
+ 
   car.x += car.vx * dt;
   car.y += car.vy * dt;
-
+ 
   resolveCollisions();
-
+ 
   // Walls: push the car back onto the shoulder, bounce it off, keep its momentum along the wall.
   frameImpact = 0;
   wallScrape = false;
@@ -990,7 +1071,7 @@ function update(dt) {
     triggerImpact(frameImpact, frameImpactX, frameImpactY);
     wallCooldown = 0.2;
   }
-
+ 
   // Safeguard: if the car is somehow far from its section, return it to the last good place.
   if (n.d > WALL * 2) {
     car.x = car.gx; car.y = car.gy; car.vx = 0; car.vy = 0; car.v = 0;
@@ -999,7 +1080,7 @@ function update(dt) {
   car.s = n.s;
   if (onRoad) { car.gx = car.x; car.gy = car.y; }
   car.street = streetAtArc(car.s);
-
+ 
   // Lap progress: distance travelled along the track, counted in both directions.
   const L = track.length;
   let ds = car.s - car.prevS;
@@ -1007,22 +1088,23 @@ function update(dt) {
   if (ds < -L / 2) ds += L;
   car.lapDist += ds;
   car.prevS = car.s;
-
+ 
   const speed = Math.hypot(car.vx, car.vy);
   if (!running && speed > 1) { running = true; lapStart = clock; }
   if (running) clock += dt;
-
+ 
   // Record the lap for the ghost, about 10 times a second.
   if (running && clock - lapStart - lastRec >= 0.1) {
     lastRec = clock - lapStart;
     lapRec.push({ t: +lastRec.toFixed(2), d: +(car.lapDist - laps * L).toFixed(1),
                   x: +car.x.toFixed(1), y: +car.y.toFixed(1), h: +car.h.toFixed(3) });
   }
-
+ 
   if (running && car.lapDist >= (laps + 1) * L) {
     const lt = clock - lapStart;
     laps++;
     lastLap = lt;
+    if (laps >= raceLaps() && !raceFinished) finishRace(clock);
     lapStart = clock;
     const rec = lapRec;
     lapRec = [];
@@ -1034,14 +1116,14 @@ function update(dt) {
       localStorage.setItem(ghostKey, JSON.stringify(rec));
     }
   }
-
+ 
   // Wrong way: moving at a reasonable speed against the direction of the track.
   const ti = Math.min(firstAtLeast(track.cum, car.s), track.pts.length - 2);
   const tdx = track.pts[ti + 1].x - track.pts[ti].x, tdy = track.pts[ti + 1].y - track.pts[ti].y;
   const trackLen = Math.hypot(tdx, tdy) || 1;
   const alignment = (tdx * Math.cos(car.h) + tdy * Math.sin(car.h)) / trackLen;
   car.wrongWay = speed > 5 && alignment < -0.5;
-
+ 
   car.onRoad = onRoad;
   car.onShoulder = onShoulder;
   car.throttle = inp.throttle;
@@ -1049,18 +1131,18 @@ function update(dt) {
   car.braking = inp.brake > 0.05;
   car.reversing = car.v < -0.5;
 }
-
+ 
 // ---------- Ghost lap and delta ----------
 let ghostKey = null, ghost = null;   // ghost = array of samples from the best lap
 let lapRec = [], lastRec = -1;
-
+ 
 function loadGhost() {
   try {
     const g = JSON.parse(localStorage.getItem(ghostKey) || 'null');
     return Array.isArray(g) && g.length > 1 ? g : null;
   } catch (e) { return null; }
 }
-
+ 
 // Ghost position and heading at the current lap time.
 function ghostNow() {
   if (!ghost || !running) return null;
@@ -1075,7 +1157,7 @@ function ghostNow() {
   dh = Math.atan2(Math.sin(dh), Math.cos(dh));
   return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, h: a.h + dh * f };
 }
-
+ 
 // Time gap to the ghost at the same distance along the lap. Negative means ahead.
 function lapDelta() {
   if (!ghost || !running) return null;
@@ -1084,12 +1166,12 @@ function lapDelta() {
   if (i >= ghost.length) return null;
   return (clock - lapStart) - ghost[i].t;
 }
-
+ 
 // ---------- Feedback: shake, sparks, sound ----------
 let shake = 0;          // screen shake strength, decays each frame
 let sparks = [];        // {x, y, vx, vy, life} in screen pixels
 const SHAKE_MAX = 10;
-
+ 
 // Screen position of a point on the track, so the sparks appear where the car hit the wall.
 function trackPointToScreen(x, y) {
   const W = cv.width, H = cv.height;
@@ -1099,7 +1181,7 @@ function trackPointToScreen(x, y) {
   }
   return toScreen(x, y, W / 2, H / 2, PX_PER_M);
 }
-
+ 
 function triggerImpact(strength, x, y) {
   if (!settings.reduceMotion) shake = Math.max(shake, strength * SHAKE_MAX);
   const n = Math.round(6 + strength * 18);
@@ -1117,7 +1199,7 @@ function triggerImpact(strength, x, y) {
   }
   playBump(strength);
 }
-
+ 
 function carScreenPos() {
   const W = cv.width, H = cv.height;
   if (use3D()) {
@@ -1126,11 +1208,11 @@ function carScreenPos() {
   }
   return [W / 2, H / 2];
 }
-
+ 
 // ---------- Audio (generated in the browser, no sound files) ----------
 let audioCtx = null, masterGain = null, engineOsc = null, engineGain = null;
 let tyreGain = null, scrapeGain = null, noiseBuf = null;
-
+ 
 function initAudio() {
   if (audioCtx) { if (audioCtx.state === 'suspended') audioCtx.resume(); return; }
   try {
@@ -1139,7 +1221,7 @@ function initAudio() {
   masterGain = audioCtx.createGain();
   masterGain.gain.value = settings.sound ? 0.5 : 0;
   masterGain.connect(audioCtx.destination);
-
+ 
   engineOsc = audioCtx.createOscillator();
   engineOsc.type = 'triangle';
   engineOsc.frequency.value = 60;
@@ -1150,11 +1232,11 @@ function initAudio() {
   engineLP.frequency.value = 500;
   engineOsc.connect(engineGain).connect(engineLP).connect(masterGain);
   engineOsc.start();
-
+ 
   noiseBuf = audioCtx.createBuffer(1, audioCtx.sampleRate * 2, audioCtx.sampleRate);
   const data = noiseBuf.getChannelData(0);
   for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-
+ 
   // Tyre squeal: filtered noise, loud when sliding
   const tyreSrc = audioCtx.createBufferSource();
   tyreSrc.buffer = noiseBuf; tyreSrc.loop = true;
@@ -1163,7 +1245,7 @@ function initAudio() {
   tyreGain = audioCtx.createGain(); tyreGain.gain.value = 0;
   tyreSrc.connect(tyreBP).connect(tyreGain).connect(masterGain);
   tyreSrc.start();
-
+ 
   // Scrape: low filtered noise against the wall
   const scrSrc = audioCtx.createBufferSource();
   scrSrc.buffer = noiseBuf; scrSrc.loop = true;
@@ -1173,7 +1255,7 @@ function initAudio() {
   scrSrc.connect(scrLP).connect(scrapeGain).connect(masterGain);
   scrSrc.start();
 }
-
+ 
 function playBump(strength) {
   if (!audioCtx || !settings.sound) return;
   const src = audioCtx.createBufferSource();
@@ -1188,7 +1270,7 @@ function playBump(strength) {
   src.start(now);
   src.stop(now + 0.4);
 }
-
+ 
 function updateAudio() {
   if (!audioCtx) return;
   const on = settings.sound ? 1 : 0;
@@ -1204,9 +1286,9 @@ function updateAudio() {
   const scrapeLevel = wallScrape ? Math.min(0.4, speedKmh / 200) : 0;
   scrapeGain.gain.value = on * scrapeLevel;
 }
-
+ 
 // ---------- Top-down map (2D) ----------
-
+ 
 const tileCache = {};
 let tilesOK = 0, tilesFailed = 0;
 function getTile(z, x, y) {
@@ -1226,12 +1308,12 @@ function getTile(z, x, y) {
   tileCache[k] = e;
   return img;
 }
-
+ 
 const mosaic = document.createElement('canvas');
 mosaic.width = mosaic.height = MOSAIC_HALF * 2;
 const mctx = mosaic.getContext('2d');
 let mosaicX0 = null, mosaicY0 = null, mosaicTiles = -1, mosaicBuilt = 0;
-
+ 
 function ensureMosaic() {
   const lat = track.lat0 + car.y / track.ky;
   const lon = track.lon0 + car.x / track.kx;
@@ -1263,7 +1345,7 @@ function ensureMosaic() {
     mosaicBuilt = now;
   }
 }
-
+ 
 function drawMapTo(c, cx, cy, px) {
   ensureMosaic();
   const lat = track.lat0 + car.y / track.ky;
@@ -1279,20 +1361,20 @@ function drawMapTo(c, cx, cy, px) {
   c.drawImage(mosaic, 0, 0);
   c.setTransform(1, 0, 0, 1, 0, 0);
 }
-
+ 
 // Road colours, with a high-contrast option that does not rely on red/green.
 function palette() {
   return settings.highContrast
     ? { shoulder2d: 'rgba(232,163,61,0.9)', road2d: 'rgba(42,42,42,0.98)', shoulder3: 0xe8a33d, road3: 0x2a2a2a }
     : { shoulder2d: 'rgba(120,150,90,0.85)', road2d: 'rgba(96,98,106,0.95)', shoulder3: 0x78965a, road3: 0x5d5f66 };
 }
-
+ 
 function toScreen(x, y, cx, cy, px) {
   const rx = x - car.x, ry = y - car.y;
   const s = Math.sin(car.h), co = Math.cos(car.h);
   return [cx + px * (rx * s - ry * co), cy - px * (rx * co + ry * s)];
 }
-
+ 
 function renderTopDown(W, H, shakeX, shakeY) {
   const cx = W / 2 + shakeX, cy = H / 2 + shakeY, px = PX_PER_M;
   const pal = palette();
@@ -1300,7 +1382,7 @@ function renderTopDown(W, H, shakeX, shakeY) {
   ctx.fillStyle = settings.map ? '#f1eecf' : '#2e3b2e';
   ctx.fillRect(0, 0, W, H);
   if (settings.map) drawMapTo(ctx, cx, cy, px);
-
+ 
   const path = () => {
     ctx.beginPath();
     track.pts.forEach((p, i) => {
@@ -1310,24 +1392,24 @@ function renderTopDown(W, H, shakeX, shakeY) {
   };
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-
+ 
   ctx.strokeStyle = pal.shoulder2d;
   ctx.lineWidth = 2 * WALL * px;
   path(); ctx.stroke();
-
+ 
   ctx.strokeStyle = 'rgba(255,255,255,0.8)';
   ctx.lineWidth = 2 * HALF_WIDTH * px + Math.max(1.5, px * 0.3);
   path(); ctx.stroke();
   ctx.strokeStyle = pal.road2d;
   ctx.lineWidth = 2 * HALF_WIDTH * px;
   path(); ctx.stroke();
-
+ 
   ctx.strokeStyle = 'rgba(255,255,255,0.85)';
   ctx.lineWidth = Math.max(2, px * 0.4);
   ctx.setLineDash([px * 1.2, px * 1.2]);
   path(); ctx.stroke();
   ctx.setLineDash([]);
-
+ 
   const nx = -Math.sin(track.startH) * HALF_WIDTH, ny = Math.cos(track.startH) * HALF_WIDTH;
   const p0 = track.pts[0];
   const [sx1, sy1] = toScreen(p0.x + nx, p0.y + ny, cx, cy, px);
@@ -1335,7 +1417,7 @@ function renderTopDown(W, H, shakeX, shakeY) {
   ctx.strokeStyle = '#fff';
   ctx.lineWidth = Math.max(3, px * 0.8);
   ctx.beginPath(); ctx.moveTo(sx1, sy1); ctx.lineTo(sx2, sy2); ctx.stroke();
-
+ 
   // Ghost car: the best lap, shown translucent
   const gh = ghostNow();
   if (gh) {
@@ -1347,40 +1429,24 @@ function renderTopDown(W, H, shakeX, shakeY) {
     drawCarSprite('#4ab3ff');
     ctx.restore();
   }
-
+ 
   ctx.save();
   ctx.translate(cx, cy);
   drawCarSprite('#e33');
   ctx.restore();
 }
-
+ 
 function drawCarSprite(colour) {
   ctx.fillStyle = colour;
-  ctx.strokeStyle = '#000';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(0, -13);
-  ctx.lineTo(-9, 9);
-  ctx.lineTo(9, 9);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-}
-
-// ---------- Minimap (2D, bottom-right) ----------
-
-function drawMinimap(W, H) {
-  const S = MINIMAP_SIZE;
-  const x0 = W - S - MINIMAP_MARGIN, y0 = H - S - MINIMAP_MARGIN;
   const b = track.bounds;
   const cx = (b.minX + b.maxX) / 2, cy = (b.minY + b.maxY) / 2;
   const scale = (S - 24) / Math.max(b.maxX - b.minX, b.maxY - b.minY, 1);
   const mapX = x => x0 + S / 2 + (x - cx) * scale;
   const mapY = y => y0 + S / 2 - (y - cy) * scale;
-
+ 
   ctx.fillStyle = 'rgba(0,0,0,0.6)';
   ctx.fillRect(x0, y0, S, S);
-
+ 
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = 'rgba(255,255,255,0.9)';
@@ -1388,12 +1454,12 @@ function drawMinimap(W, H) {
   ctx.beginPath();
   track.pts.forEach((p, i) => i ? ctx.lineTo(mapX(p.x), mapY(p.y)) : ctx.moveTo(mapX(p.x), mapY(p.y)));
   ctx.stroke();
-
+ 
   ctx.fillStyle = '#4caf50';
   ctx.beginPath();
   ctx.arc(mapX(track.pts[0].x), mapY(track.pts[0].y), 4, 0, Math.PI * 2);
   ctx.fill();
-
+ 
   ctx.save();
   ctx.translate(mapX(car.x), mapY(car.y));
   ctx.rotate(-car.h);
@@ -1409,9 +1475,9 @@ function drawMinimap(W, H) {
   ctx.stroke();
   ctx.restore();
 }
-
+ 
 // ---------- Speedometer, speed lines, sparks, track preview (2D overlay) ----------
-
+ 
 // Colour for a position on the speedometer, 0 (low) to 1 (top speed).
 function gaugeColour(f) {
   const green = [52, 208, 88], amber = [255, 200, 40], red = [230, 50, 40];
@@ -1419,7 +1485,7 @@ function gaugeColour(f) {
   const c = f < 0.6 ? mix(green, amber, f / 0.6) : mix(amber, red, (f - 0.6) / 0.4);
   return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
 }
-
+ 
 function drawSpeedometer(W, H) {
   const speedKmh = Math.hypot(car.vx, car.vy) * 3.6;
   const maxKmh = terminalSpeed(60 * settings.boost * garage.topSpeed, settings.boost) * 3.6;   // flat-out speed on the road
@@ -1461,7 +1527,7 @@ function drawSpeedometer(W, H) {
   ctx.fillText('km/h', cx, cy + 36);
   ctx.textAlign = 'left';
 }
-
+ 
 function drawSpeedLines(W, H) {
   if (settings.reduceMotion || !track) return;
   const speed = Math.hypot(car.vx, car.vy);
@@ -1478,7 +1544,7 @@ function drawSpeedLines(W, H) {
     ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (side === 'l' ? -len : len) * 0.3, y + len); ctx.stroke();
   }
 }
-
+ 
 function drawSparks(dt) {
   sparks = sparks.filter(p => p.life > 0);
   for (const p of sparks) {
@@ -1490,7 +1556,7 @@ function drawSparks(dt) {
     ctx.fillRect(p.x, p.y, 3, 3);
   }
 }
-
+ 
 function drawPreview(W, H) {
   if (running || !track.meta) return;
   const m = track.meta;
@@ -1510,12 +1576,12 @@ function drawPreview(W, H) {
   ctx.fillText(lines[1], x + 15, y + 42);
   ctx.fillText(lines[2], x + 15, y + 60);
 }
-
+ 
 // ---------- Third person (3D, Three.js) ----------
 // Three.js coordinates: x = east, y = up, z = -north (metres).
 const groundTiles = {}, groundFailed = {};
 let lastGround = 0;
-
+ 
 function initGL() {
   if (renderer || glFailed || typeof THREE === 'undefined') return;
   try {
@@ -1536,13 +1602,13 @@ function initGL() {
   scene = new THREE.Scene();
   scene.background = new THREE.Color(0x9fb8c8);
   camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.5, 6000);
-
+ 
   const base = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000),
                               new THREE.MeshBasicMaterial({ color: 0xf1eecf }));
   base.rotation.x = -Math.PI / 2;
   base.position.y = -0.2;
   scene.add(base);
-
+ 
   scene.add(new THREE.AmbientLight(0xffffff, 0.75));
   const sun = new THREE.DirectionalLight(0xffffff, 0.6);
   sun.position.set(0.4, 1, 0.3);
@@ -1553,7 +1619,7 @@ function initGL() {
   ghostMesh = buildCar(0x4ab3ff, 0.35);
   scene.add(ghostMesh);
 }
-
+ 
 // The car is built around the origin at the height of the wheel centres, with the nose at -z.
 // Brake lights glow when braking; reverse lamps turn white when reversing.
 function setCarLights(group, braking, reversing) {
@@ -1561,7 +1627,7 @@ function setCarLights(group, braking, reversing) {
   group.userData.brakeMat.color.setHex(braking ? 0xff2a1a : 0x5a1010);
   group.userData.reverseMat.color.setHex(reversing ? 0xffffff : 0x444444);
 }
-
+ 
 function buildCar(colour, opacity, stripe = null) {
   const g = new THREE.Group();
   const transparent = opacity < 1;
@@ -1572,7 +1638,7 @@ function buildCar(colour, opacity, stripe = null) {
     g.add(m);
     return m;
   };
-
+ 
   // Main body, slightly narrower at the nose, with dark side skirts
   // Wedge-shaped body: a side profile (low nose, rising to the roof, falling at the tail),
   // extruded across the car's width.
@@ -1632,7 +1698,7 @@ function buildCar(colour, opacity, stripe = null) {
   };
   pipe(-0.45);
   pipe(0.45);
-
+ 
   // Wheels: tyres with a rim and hub, resting on the ground
   for (const sx of [-1, 1]) {
     for (const sz of [-1, 1]) {
@@ -1651,7 +1717,7 @@ function buildCar(colour, opacity, stripe = null) {
   }
   return g;
 }
-
+ 
 // A flat strip along the track between two offsets (metres) from the centreline.
 function ribbon(P, Nrm, offA, offB, y, colour, closed) {
   const n = P.length, last = closed ? n : n - 1;
@@ -1671,7 +1737,7 @@ function ribbon(P, Nrm, offA, offB, y, colour, closed) {
   geo.setIndex(idx);
   return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: colour, side: THREE.DoubleSide }));
 }
-
+ 
 function rebuildTrackGroup() {
   if (!scene || !track) return;
   if (trackGroup) { scene.remove(trackGroup); trackGroup = null; }
@@ -1694,7 +1760,7 @@ function rebuildTrackGroup() {
   scene.add(g);
   trackGroup = g;
 }
-
+ 
 function clearGround() {
   if (!scene) return;
   for (const k in groundTiles) {
@@ -1704,7 +1770,7 @@ function clearGround() {
   }
   for (const k in groundFailed) delete groundFailed[k];
 }
-
+ 
 function createGroundTile(tx, ty, key, go, mpp) {
   const size = 256 * mpp;
   const cx = (tx * 256 + 128 - go.gx) * mpp, cz = (ty * 256 + 128 - go.gy) * mpp;
@@ -1731,7 +1797,7 @@ function createGroundTile(tx, ty, key, go, mpp) {
   };
   img.src = tileUrl(GROUND_ZOOM, tx, ty);
 }
-
+ 
 function updateGround() {
   const now = performance.now();
   if (now - lastGround < 400) return;
@@ -1762,13 +1828,13 @@ function updateGround() {
     }
   }
 }
-
+ 
 // ---------- Buildings (from OpenStreetMap footprints) ----------
 let buildingsFor = null, buildingGroup = null, buildingItems = [], buildingMats = null;
 const buildingCache = {};   // area key -> building footprints, kept in memory
 const BUILDING_COLOURS = [0xd9d4c7, 0xc9c2b0, 0xe5e0d5, 0xb9b5ab, 0xd8c9b0];
 const BUILDING_SHOW_M = 350;
-
+ 
 function buildingHeight(tags) {
   const h = parseFloat(tags.height);
   if (isFinite(h) && h > 0) return Math.min(200, Math.max(3, h));
@@ -1776,7 +1842,7 @@ function buildingHeight(tags) {
   if (isFinite(levels) && levels > 0) return Math.min(200, Math.max(3, levels * 3.2));
   return 8;
 }
-
+ 
 // The latitude/longitude box around the current track, with a margin.
 function trackBoundsLatLng() {
   const b = track.bounds, margin = 60;
@@ -1787,7 +1853,7 @@ function trackBoundsLatLng() {
     east: track.lon0 + (b.maxX + margin) / track.kx,
   };
 }
-
+ 
 // The map servers are often busy, so the building download is retried a few times.
 async function fetchBuildings(box) {
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -1797,7 +1863,7 @@ async function fetchBuildings(box) {
   }
   return null;
 }
-
+ 
 async function fetchBuildingsOnce(box) {
   const q = `[out:json][timeout:60];(way["building"](${box.south},${box.west},${box.north},${box.east}););out geom;`;
   for (const ep of GEN.OVERPASS) {
@@ -1819,7 +1885,7 @@ async function fetchBuildingsOnce(box) {
   }
   return null;
 }
-
+ 
 function clearBuildings() {
   if (buildingGroup && scene) {
     scene.remove(buildingGroup);
@@ -1828,25 +1894,24 @@ function clearBuildings() {
   buildingGroup = null;
   buildingItems = [];
 }
-
-const BUILDING_STORE_PREFIX = 'racer_buildings_';
-
+ 
+ 
 function loadStoredBuildings(key) {
   try {
-    return JSON.parse(localStorage.getItem(BUILDING_STORE_PREFIX + key)) || null;
+    return JSON.parse(localStorage.getItem(STORAGE.BUILDINGS_PREFIX + key)) || null;
   } catch (e) {
     return null;
   }
 }
-
+ 
 function storeBuildings(key, list) {
   try {
-    localStorage.setItem(BUILDING_STORE_PREFIX + key, JSON.stringify(list));
+    localStorage.setItem(STORAGE.BUILDINGS_PREFIX + key, JSON.stringify(list));
   } catch (e) {
     // Storage is full: the buildings still work for this session.
   }
 }
-
+ 
 async function rebuildBuildings() {
   const key = track.key;
   buildingsFor = key;
@@ -1867,7 +1932,7 @@ async function rebuildBuildings() {
   if (!track || track.key !== key || !scene) return;  // the track changed while loading
   buildBuildingMeshes(buildingCache[key]);
 }
-
+ 
 // A spatial grid of the track, so checks against the shoulder stay fast.
 function buildTrackGrid() {
   const cell = 20, grid = new Map();
@@ -1878,7 +1943,7 @@ function buildTrackGrid() {
   }
   return { cell, grid };
 }
-
+ 
 // True if the point is within r metres of the track.
 function nearCorridor(tg, x, y, r) {
   const cx = Math.floor(x / tg.cell), cy = Math.floor(y / tg.cell);
@@ -1893,7 +1958,7 @@ function nearCorridor(tg, x, y, r) {
   }
   return false;
 }
-
+ 
 // True if the building's outline comes within the shoulder zone of the track.
 function footprintTouchesTrack(pts, tg) {
   for (let i = 0; i < pts.length; i++) {
@@ -1907,11 +1972,11 @@ function footprintTouchesTrack(pts, tg) {
   }
   return false;
 }
-
+ 
 // ---------- Building trimming ----------
 // A building is cut back by the road and its shoulder, so the shoulder shows in full.
 // The part outside that zone is kept. Uses the polygon-clipping library, loaded with the page.
-
+ 
 function circlePolygon(c, r) {
   const ring = [];
   for (let k = 0; k < 12; k++) {
@@ -1921,7 +1986,7 @@ function circlePolygon(c, r) {
   ring.push(ring[0]);
   return [ring];
 }
-
+ 
 function segmentPolygon(a, b, r) {
   const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy);
   if (len < 1e-6) return null;
@@ -1933,7 +1998,7 @@ function segmentPolygon(a, b, r) {
   ];
   return [ring];
 }
-
+ 
 // Converts one clipped polygon (outer ring then holes) into vectors, with its centre.
 function polygonToPart(poly) {
   const toVectors = ring => ring.slice(0, -1).map(([x, y]) => new THREE.Vector2(x, y));
@@ -1942,7 +2007,7 @@ function polygonToPart(poly) {
   for (const v of outer) { cx += v.x; cy += v.y; }
   return { outer, holes: poly.slice(1).map(toVectors), cx: cx / outer.length, cy: cy / outer.length };
 }
-
+ 
 // The pieces of a building that lie outside the road and shoulder zone.
 function trimBuilding(pts, tg) {
   const whole = () => [polygonToPart([[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]])];
@@ -1953,7 +2018,7 @@ function trimBuilding(pts, tg) {
     const touches = footprintTouchesTrack(pts, tg) || nearCorridor(tg, cx / pts.length, cy / pts.length, WALL);
     return touches ? [] : whole();
   }
-
+ 
   // Track points near this building, as runs of consecutive points
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   for (const p of pts) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
@@ -1967,7 +2032,7 @@ function trimBuilding(pts, tg) {
     else if (run) { runs.push(run); run = null; }
   }
   if (run) runs.push(run);
-
+ 
   // The road and shoulder zone around them, as polygons
   const zone = [];
   for (const r of runs) {
@@ -1980,13 +2045,13 @@ function trimBuilding(pts, tg) {
     }
   }
   if (!zone.length) return whole();          // no track nearby: the building is kept as it is
-
+ 
   const footprint = [[...pts.map(p => [p.x, p.y]), [pts[0].x, pts[0].y]]];
   const corridor = polygonClipping.union(...zone);
   const left = polygonClipping.difference(footprint, corridor);
   return left.map(polygonToPart);
 }
-
+ 
 function buildBuildingMeshes(list) {
   if (!buildingMats) buildingMats = BUILDING_COLOURS.map(c => new THREE.MeshLambertMaterial({ color: c }));
   buildingGroup = new THREE.Group();
@@ -2010,14 +2075,14 @@ function buildBuildingMeshes(list) {
   });
   scene.add(buildingGroup);
 }
-
+ 
 // Only show buildings near the car, to keep the scene light.
 function updateBuildings() {
   for (const b of buildingItems) {
     b.mesh.visible = Math.hypot(b.x - car.x, b.z + car.y) < BUILDING_SHOW_M;
   }
 }
-
+ 
 function render3D(shakeX, shakeY) {
   initGL();
   if (!scene) return;
@@ -2026,11 +2091,11 @@ function render3D(shakeX, shakeY) {
   updateBuildings();
   if (typeof updateRemoteCars === 'function') updateRemoteCars();
   updateGround();
-
+ 
   carMesh.position.set(car.x, 0.35, -car.y);
   carMesh.rotation.y = car.h - Math.PI / 2;
   setCarLights(carMesh, car.braking, car.reversing);
-
+ 
   // Ghost car (best lap), hidden when there is no ghost to show
   const gh = ghostNow();
   ghostMesh.visible = !!gh;
@@ -2038,7 +2103,7 @@ function render3D(shakeX, shakeY) {
     ghostMesh.position.set(gh.x, 0.35, -gh.y);
     ghostMesh.rotation.y = gh.h - Math.PI / 2;
   }
-
+ 
   const fx = Math.cos(car.h), fz = -Math.sin(car.h);
   const p = carMesh.position;
   camera.position.set(p.x - fx * CHASE_DIST + shakeX * 0.05, p.y + CHASE_HEIGHT + shakeY * 0.05, p.z - fz * CHASE_DIST);
@@ -2048,37 +2113,11 @@ function render3D(shakeX, shakeY) {
   camera.lookAt(p.x + fx * 25, p.y + 0.6, p.z + fz * 25);
   renderer.render(scene, camera);
 }
-
+ 
 // ---------- Drawing and HUD ----------
-
+ 
 let frameDt = 0.016;
-
-// Give every point of the track the name of the nearest saved street segment.
-function labelTrackPoints(pts, streets) {
-  return pts.map(p => {
-    let best = { d: Infinity, name: '' };
-    for (const s of streets || []) {
-      for (let i = 0; i < s.pts.length - 1; i++) {
-        const ax = s.pts[i].x, ay = s.pts[i].y;
-        const dx = s.pts[i + 1].x - ax, dy = s.pts[i + 1].y - ay;
-        const L2 = dx * dx + dy * dy;
-        const t = L2 ? Math.max(0, Math.min(1, ((p.x - ax) * dx + (p.y - ay) * dy) / L2)) : 0;
-        const d = Math.hypot(p.x - (ax + t * dx), p.y - (ay + t * dy));
-        if (d < best.d) best = { d, name: s.name };
-      }
-    }
-    return best.name;
-  });
-}
-
-// The street name at a given distance along the loop.
-function streetAtArc(s) {
-  if (!track.streetNames || !track.streetNames.length) return '';
-  const i = firstAtLeast(track.cum, s);
-  return track.streetNames[Math.min(i, track.streetNames.length - 1)];
-}
-
-// Screen position of a track point in the 3D view, or null if it is behind the camera or off screen.
+ 
 function worldToScreen3D(x, y, W, H) {
   if (!camera) return null;
   const p = new THREE.Vector3(x, 0.5, -y);
@@ -2088,7 +2127,7 @@ function worldToScreen3D(x, y, W, H) {
   if (Math.abs(p.x) > 1 || Math.abs(p.y) > 1) return null;
   return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H];
 }
-
+ 
 // Street names over the third-person view, for the nearest named streets around the car.
 function drawStreetLabels(W, H) {
   if (!use3D() || !track.streets || !track.streets.length) return;
@@ -2116,7 +2155,7 @@ function drawStreetLabels(W, H) {
   }
   ctx.textAlign = 'left';
 }
-
+ 
 // Other players, drawn on the minimap in their car colour. Uses the same scale as drawMinimap.
 function drawMinimapOpponents(W, H) {
   if (!track) return;
@@ -2140,7 +2179,7 @@ function drawMinimapOpponents(W, H) {
     ctx.stroke();
   }
 }
-
+ 
 function draw() {
   const W = cv.width, H = cv.height;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -2150,12 +2189,12 @@ function draw() {
     ctx.fillRect(0, 0, W, H);
     return;
   }
-
+ 
   // Screen shake: decays over time, off when reduce motion is on
   shake = Math.max(0, shake - frameDt * 40);
   const sx = (Math.random() - 0.5) * shake;
   const sy = (Math.random() - 0.5) * shake;
-
+ 
   if (use3D()) {
     render3D(sx, sy);
     ctx.clearRect(0, 0, W, H);
@@ -2170,7 +2209,7 @@ function draw() {
   drawPreview(W, H);
   drawStreetLabels(W, H);
 }
-
+ 
 function hud() {
   document.getElementById('time').textContent = clock.toFixed(2);
   document.getElementById('lap').textContent = laps;
@@ -2179,7 +2218,7 @@ function hud() {
   const speed = Math.hypot(car.vx, car.vy);
   document.getElementById('speed').textContent = Math.round(speed * 3.6);
   document.getElementById('gear').textContent = car.v < -0.5 ? '(reverse)' : '';
-
+ 
   const d = lapDelta();
   const deltaEl = document.getElementById('delta');
   if (d === null) {
@@ -2188,7 +2227,7 @@ function hud() {
     deltaEl.textContent = `${d >= 0 ? '+' : ''}${d.toFixed(2)} s vs best`;
     deltaEl.style.color = d <= 0 ? '#7fdb7f' : '#ff7f7f';
   }
-
+ 
   let msg;
   if (car.onRoad) {
     msg = 'Accelerate, brake or reverse, steer. R restarts.';
@@ -2209,16 +2248,16 @@ function hud() {
   const wrongWayBanner = document.getElementById('wrongWay');
   if (wrongWayBanner) wrongWayBanner.hidden = !car.wrongWay;
 }
-
+ 
 // ---------- Settings panel wiring ----------
-
+ 
 function refreshKeyButtons() {
   document.querySelectorAll('button[data-action]').forEach(btn => {
     const action = btn.dataset.action;
     btn.textContent = waitingAction === action ? 'Press a key…' : settings.keys[action][0].replace(/^Key/, '').replace(/^Arrow/, '');
   });
 }
-
+ 
 function wireSettings() {
   document.getElementById('hudToggle').onclick = () => {
     const collapsed = document.getElementById('hudBody').classList.toggle('collapsed');
@@ -2226,35 +2265,35 @@ function wireSettings() {
   };
   document.getElementById('openSettings').onclick = () =>
     document.getElementById('settingsPanel').classList.toggle('open');
-
+ 
   const cam = document.getElementById('cam');
   cam.value = settings.cam;
   cam.onchange = () => { settings.cam = cam.value; saveSettings(); };
-
+ 
   const map = document.getElementById('mapToggle');
   map.checked = settings.map;
   map.onchange = () => { settings.map = map.checked; saveSettings(); };
-
+ 
   const sound = document.getElementById('sound');
   sound.checked = settings.sound;
   sound.onchange = () => { settings.sound = sound.checked; saveSettings(); initAudio(); };
-
+ 
   const reduce = document.getElementById('reduceMotion');
   reduce.checked = settings.reduceMotion;
   reduce.onchange = () => { settings.reduceMotion = reduce.checked; saveSettings(); };
-
+ 
   const hc = document.getElementById('highContrast');
   hc.checked = settings.highContrast;
   hc.onchange = () => {
     settings.highContrast = hc.checked; saveSettings();
     rebuildTrackGroup();
   };
-
+ 
   document.querySelectorAll('button[data-action]').forEach(btn => {
     btn.onclick = () => { waitingAction = btn.dataset.action; refreshKeyButtons(); };
   });
   refreshKeyButtons();
-
+ 
   document.getElementById('resetSettings').onclick = () => {
     settings = JSON.parse(JSON.stringify(DEFAULTS));
     saveSettings();
@@ -2262,12 +2301,12 @@ function wireSettings() {
   };
 }
 wireSettings();
-
+ 
 // Browsers only allow sound after a click or key press, so start audio on the first click too.
 addEventListener('pointerdown', initAudio);
-
+ 
 // ---------- Main loop ----------
-
+ 
 let lastT = performance.now();
 function frame(t) {
   const dt = Math.min(0.05, (t - lastT) / 1000);
@@ -2300,22 +2339,21 @@ const GEN = {
   OVERPASS: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'],
   HWY: 'motorway|trunk|primary|secondary|tertiary|unclassified|residential|service|living_street|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link',
 };
-const LIB_KEY = 'racer_areas_v1', FAV_KEY = 'racer_favs_v1';
 let lib = { areas: {}, last: null };
 let favs = {};
 let currentArea = null;
-try { lib = JSON.parse(localStorage.getItem(LIB_KEY) || 'null') || lib; } catch (e) {}
-try { favs = JSON.parse(localStorage.getItem(FAV_KEY) || '{}'); } catch (e) {}
-
+try { lib = JSON.parse(localStorage.getItem(STORAGE.AREAS) || 'null') || lib; } catch (e) {}
+try { favs = JSON.parse(localStorage.getItem(STORAGE.FAVOURITES) || '{}'); } catch (e) {}
+ 
 function setStatus(t) {
   document.getElementById('status').textContent = t;
   if (typeof menuStatus === 'function') menuStatus(t);
 }
-function saveLib() { localStorage.setItem(LIB_KEY, JSON.stringify(lib)); }
-function saveFavs() { localStorage.setItem(FAV_KEY, JSON.stringify(favs)); }
+function saveLib() { localStorage.setItem(STORAGE.AREAS, JSON.stringify(lib)); }
+function saveFavs() { localStorage.setItem(STORAGE.FAVOURITES, JSON.stringify(favs)); }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function wrapAng(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
-
+ 
 // ---------- Place search ----------
 async function geocodeOnce(q) {
   let r;
@@ -2328,7 +2366,7 @@ async function geocodeOnce(q) {
   const hits = await r.json();
   return hits.map(h => ({ lat: +h.lat, lon: +h.lon, name: h.display_name }));
 }
-
+ 
 async function geocode(q) {
   const variants = [q];
   // A Canadian postal code on its own is often not found, so add the country.
@@ -2341,7 +2379,7 @@ async function geocode(q) {
   }
   return [];
 }
-
+ 
 // ---------- Roads from OpenStreetMap ----------
 async function fetchRoads(lat, lon) {
   const q = `[out:json][timeout:60];(way(around:${GEN.RADIUS_M},${lat},${lon})["highway"~"^(${GEN.HWY})$"]["service"!~"^(parking_aisle|driveway)$"];);out geom;`;
@@ -2364,7 +2402,7 @@ async function fetchRoads(lat, lon) {
   }
   throw new Error('The road servers are busy. Wait a few minutes and search again.');
 }
-
+ 
 // Build a graph where every road point is a node, so bends are kept exactly.
 function buildGraph(elements, lat0, lon0) {
   const { kx, ky } = metresPerDegree(lat0);
@@ -2397,7 +2435,7 @@ function buildGraph(elements, lat0, lon0) {
   }
   return { n: xy.length, xy, ll, keys, adj, edges };
 }
-
+ 
 // ---------- Shortest paths ----------
 class Heap {
   constructor() { this.a = []; }
@@ -2431,7 +2469,7 @@ class Heap {
     return top;
   }
 }
-
+ 
 function dijkstra(G, src, target, cutoff, wfn) {
   const n = G.n;
   const dist = new Float64Array(n).fill(Infinity);
@@ -2450,14 +2488,14 @@ function dijkstra(G, src, target, cutoff, wfn) {
   }
   return { dist, pn, pe };
 }
-
+ 
 function pathTo(res, src, tgt) {
   const nodes = [tgt], edges = [];
   let c = tgt;
   while (c !== src) { edges.push(res.pe[c]); c = res.pn[c]; nodes.push(c); }
   return { nodes: nodes.reverse(), edges: edges.reverse() };
 }
-
+ 
 // Two different routes from a to b make a loop. Returns null if the routes overlap.
 function makeLoop(G, a, b) {
   const base = eid => G.edges[eid].len;
@@ -2476,7 +2514,7 @@ function makeLoop(G, a, b) {
   const edges = p1.edges.concat(p2.edges);
   return { nodes, edges, length: edges.reduce((s, e) => s + G.edges[e].len, 0) };
 }
-
+ 
 // ---------- Geometry and scoring ----------
 // Resample a line to points 10 m apart (same as the Python version).
 function resampleLine(pts) {
@@ -2497,7 +2535,7 @@ function resampleLine(pts) {
   }
   return { X, Y, step: st };
 }
-
+ 
 // True if two parts of the loop come close together while far apart along the loop.
 function passesItself(G, nodes) {
   const { X, Y, step } = resampleLine(nodes.map(n => G.xy[n]));
@@ -2512,7 +2550,7 @@ function passesItself(G, nodes) {
   }
   return false;
 }
-
+ 
 function runsOf(mask) {
   const out = [];
   let start = null;
@@ -2523,7 +2561,7 @@ function runsOf(mask) {
   if (start !== null) out.push([start, mask.length - 1]);
   return out;
 }
-
+ 
 function analyseLine(X, Y, step) {
   const N = X.length;
   const h = [];
@@ -2532,13 +2570,13 @@ function analyseLine(X, Y, step) {
   if (M <= 0) return { straights: [], corners: [], right_share: 0, segments: [] };
   const straight = [];
   for (let j = 0; j < M; j++) straight.push(Math.abs(wrapAng(h[j + 2 * k] - h[j])) < 5 * Math.PI / 180);
-
+ 
   const straights = [];
   for (const [s, e] of runsOf(straight)) {
     const len = (e - s + 1) * step;
     if (len >= 300) straights.push({ start: (s + k) * step, len });
   }
-
+ 
   const raw = [];
   for (const [s, e] of runsOf(straight.map(v => !v))) {
     let total = 0;
@@ -2567,7 +2605,7 @@ function analyseLine(X, Y, step) {
   segments.sort((a, b) => a.start - b.start);
   return { straights, corners, right_share, segments };
 }
-
+ 
 function scoreLoop(a) {
   const straightPts = Math.min(a.straights.length, 3) / 3 * 30;
   const types = new Set(a.corners.map(c => c.type));
@@ -2575,13 +2613,13 @@ function scoreLoop(a) {
   const sharePts = a.corners.length ? 40 * Math.max(0, 1 - Math.abs(a.right_share - GEN.TARGET_RIGHT) / GEN.TARGET_RIGHT) : 0;
   return Math.round((straightPts + variety + sharePts) * 10) / 10;
 }
-
+ 
 function hashString(s) {
   let h = 5381;
   for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
   return h.toString(16);
 }
-
+ 
 function makeRecord(G, c) {
   const pts = c.nodes.map(n => G.xy[n]);
   const { X, Y, step } = resampleLine(pts);
@@ -2609,21 +2647,21 @@ function makeRecord(G, c) {
     segments: a.segments.map(s => s.text), latlng, cells, streets,
   };
 }
-
+ 
 // Average position of a track, as [lat, lon].
 function centreOf(record) {
   let la = 0, lo = 0;
   for (const [a, b] of record.latlng) { la += a; lo += b; }
   return [la / record.latlng.length, lo / record.latlng.length];
 }
-
+ 
 // Approximate distance between two [lat, lon] points, in metres.
 function metresBetween([la1, lo1], [la2, lo2]) {
   const dy = (la2 - la1) * 110540;
   const dx = (lo2 - lo1) * 111320 * Math.cos(((la1 + la2) / 2) * Math.PI / 180);
   return Math.hypot(dx, dy);
 }
-
+ 
 // Highest score first, skipping loops that overlap a chosen one or sit too close to it.
 function pickDiverse(records) {
   const chosen = [], sets = [];
@@ -2643,13 +2681,13 @@ function pickDiverse(records) {
   }
   return chosen;
 }
-
+ 
 function shortName(display) { return display.split(', ').slice(0, 2).join(', '); }
-
+ 
 function loopName(rank, r, area) {
   return `#${rank} · score ${r.score.toFixed(1)} · ${r.length_km.toFixed(2)} km · ${area.place} · ${area.lat.toFixed(4)}, ${area.lon.toFixed(4)}`;
 }
-
+ 
 // Generate candidate loops around the graph. Yields to the page now and then to stay responsive.
 async function generateLoops(G, onProgress) {
   const base = eid => G.edges[eid].len;
@@ -2671,14 +2709,14 @@ async function generateLoops(G, onProgress) {
   }
   return found;
 }
-
+ 
 function capArea(area) {
   const entries = Object.entries(area.loops).sort((a, b) => b[1].score - a[1].score);
   if (entries.length > GEN.MAX_PER_AREA) {
     area.loops = Object.fromEntries(entries.slice(0, GEN.MAX_PER_AREA));
   }
 }
-
+ 
 // ---------- Search flow and the area list ----------
 async function runSearch(presetPlace) {
   const q = document.getElementById('place').value.trim();
@@ -2698,21 +2736,21 @@ async function runSearch(presetPlace) {
       setStatus('Could not find that place. Try a street address with the city, e.g. "1600 Pennsylvania Avenue NW, Washington, USA", or a postal code with the country, e.g. "SW1A 1AA, UK".');
       return;
     }
-
+ 
     const key = `${place.lat.toFixed(3)},${place.lon.toFixed(3)}`;
     let area = lib.areas[key];
     if (!area || area.rules !== GEN.RULES) {
       area = { place: shortName(place.name), lat: place.lat, lon: place.lon, rules: GEN.RULES, runs: 0, loops: {} };
     }
     area.runs++;
-
+ 
     setStatus('Downloading the roads from OpenStreetMap…');
     const elements = await fetchRoads(place.lat, place.lon);
     setStatus('Building the road network…');
     await sleep(0);
     const G = buildGraph(elements, place.lat, place.lon);
     if (G.n < 50) throw new Error('Only a few roads were found here. Try a larger town or city.');
-
+ 
     const found = await generateLoops(G, s => setStatus(`Searching for loops… ${Math.round(s / GEN.SEEDS * 100)}%`));
     let added = 0;
     for (const c of found) {
@@ -2733,7 +2771,7 @@ async function runSearch(presetPlace) {
     btn.disabled = false;
   }
 }
-
+ 
 function showArea(key) {
   const area = lib.areas[key];
   if (!area) return;
@@ -2754,7 +2792,7 @@ function showArea(key) {
   updateFavBtn();
   renderMenuCards();
 }
-
+ 
 function refreshAreaSelect() {
   const sel = document.getElementById('area');
   const keys = Object.keys(lib.areas);
@@ -2773,14 +2811,14 @@ function refreshAreaSelect() {
   sel.disabled = false;
   if (currentArea) sel.value = currentArea;
 }
-
+ 
 function updateFavBtn() {
   const b = document.getElementById('fav');
   if (!track) { b.disabled = true; b.textContent = '☆'; return; }
   b.disabled = false;
   b.textContent = favs[track.key] ? '★' : '☆';
 }
-
+ 
 // Cities for the Random button. A random spot is chosen within about 3 km of one of them.
 const RANDOM_CITIES = [
   ['Montréal, Canada', 45.50, -73.57], ['Quebec City, Canada', 46.81, -71.21], ['Ottawa, Canada', 45.42, -75.70],
@@ -2797,7 +2835,7 @@ const RANDOM_CITIES = [
   ['Melbourne, Australia', -37.81, 144.96], ['Auckland, New Zealand', -36.85, 174.76],
   ['Rio de Janeiro, Brazil', -22.91, -43.17], ['Bogotá, Colombia', 4.71, -74.07], ['Santiago, Chile', -33.45, -70.67],
 ];
-
+ 
 function runRandom() {
   const [name, la, lo] = RANDOM_CITIES[Math.floor(Math.random() * RANDOM_CITIES.length)];
   const spot = {
@@ -2808,7 +2846,7 @@ function runRandom() {
   setStatus(`Random spot near ${name}…`);
   runSearch(spot);
 }
-
+ 
 function initTrackFinder() {
   document.getElementById('search').onclick = () => runSearch();
   document.getElementById('random').onclick = runRandom;
@@ -2833,7 +2871,7 @@ addEventListener('load', initTrackFinder);
 // ============================================================================
 // Start menu: tabs, track cards with mini maps and favourites
 // ============================================================================
-
+ 
 const menuEls = {
   root: document.getElementById('menu'),
   cards: document.getElementById('menuCards'),
@@ -2845,7 +2883,7 @@ const menuEls = {
   tabMulti: document.getElementById('tabMulti'),
 };
 let menuTab = 'single';
-
+ 
 // Shows the places a search matched, so the player picks the right one.
 function showPlacePicker(places) {
   const box = document.getElementById('placePicker');
@@ -2866,29 +2904,29 @@ function showPlacePicker(places) {
   }
   box.hidden = false;
 }
-
+ 
 function menuStatus(text) { menuEls.status.textContent = text; }
-
+ 
 function openMenu() {
   menuEls.root.hidden = false;
   refreshPaused();
   renderMenuCards();
   renderLobby();
 }
-
+ 
 function closeMenu() {
   if (!track) return;               // a track must be chosen before the menu can close
   menuEls.root.hidden = true;
   refreshPaused();
 }
-
+ 
 function setMenuTab(tab) {
   menuTab = tab;
   menuEls.tabSingle.classList.toggle('active', tab === 'single');
   menuEls.tabMulti.classList.toggle('active', tab === 'multi');
   menuEls.multiPanel.hidden = tab !== 'multi';
 }
-
+ 
 // Every saved track, across all areas, best first. Favourites-only filters the list.
 function menuTrackList() {
   const favOnly = menuEls.favOnly.checked;
@@ -2907,7 +2945,7 @@ function menuTrackList() {
   const order = document.getElementById('menuSort').value;
   return [trainingEntry(), ...entries.sort(comparators[order] || comparators.score)];
 }
-
+ 
 function renderMenuCards() {
   const entries = menuTrackList();
   menuEls.cards.innerHTML = '';
@@ -2917,25 +2955,25 @@ function renderMenuCards() {
   }
   for (const entry of entries) menuEls.cards.appendChild(buildTrackCard(entry));
 }
-
+ 
 function buildTrackCard(entry) {
   const { area, record } = entry;
   const card = document.createElement('div');
   card.className = 'card';
-
+ 
   const canvas = document.createElement('canvas');
   canvas.width = 230;
   canvas.height = 150;
   drawMiniMap(canvas, record.latlng);
-
+ 
   const title = document.createElement('div');
   title.className = 'card-title';
   title.textContent = `${record.length_km.toFixed(2)} km · score ${record.score.toFixed(1)}`;
-
+ 
   const place = document.createElement('div');
   place.className = 'card-place';
   place.textContent = area.place;
-
+ 
   const star = document.createElement('button');
   star.className = 'star';
   star.textContent = favs[record.key] ? '★' : '☆';
@@ -2944,19 +2982,19 @@ function buildTrackCard(entry) {
     event.stopPropagation();
     toggleFavourite(record.key);
   };
-
+ 
   card.append(canvas, title, place, star);
   card.onclick = () => chooseTrack(entry);
   return card;
 }
-
+ 
 // Draws the loop's outline, normalised to fit the canvas, with a green dot at the start.
 function drawMiniMap(canvas, latlng) {
   const c = canvas.getContext('2d');
   const W = canvas.width, H = canvas.height, pad = 16;
   c.fillStyle = '#141a20';
   c.fillRect(0, 0, W, H);
-
+ 
   let minLa = Infinity, maxLa = -Infinity, minLo = Infinity, maxLo = -Infinity;
   for (const [la, lo] of latlng) {
     minLa = Math.min(minLa, la); maxLa = Math.max(maxLa, la);
@@ -2969,7 +3007,7 @@ function drawMiniMap(canvas, latlng) {
   const scale = Math.min((W - 2 * pad) / spanX, (H - 2 * pad) / spanY);
   const toX = lo => W / 2 + (lo - (minLo + maxLo) / 2) * kx * scale;
   const toY = la => H / 2 - (la - midLat) * scale;
-
+ 
   c.lineCap = 'round';
   c.lineJoin = 'round';
   c.strokeStyle = '#eaeaea';
@@ -2977,14 +3015,14 @@ function drawMiniMap(canvas, latlng) {
   c.beginPath();
   latlng.forEach(([la, lo], i) => i ? c.lineTo(toX(lo), toY(la)) : c.moveTo(toX(lo), toY(la)));
   c.stroke();
-
+ 
   const [sla, slo] = latlng[0];
   c.fillStyle = '#4caf50';
   c.beginPath();
   c.arc(toX(slo), toY(sla), 5, 0, Math.PI * 2);
   c.fill();
 }
-
+ 
 // Remove every saved track that is not a favourite. Areas left empty are removed too.
 function clearNonFavourites() {
   if (!confirm('Remove all saved tracks except your favourites? This cannot be undone.')) return;
@@ -3000,14 +3038,14 @@ function clearNonFavourites() {
   renderMenuCards();
   menuStatus(`Removed every track except favourites. ${kept} kept.`);
 }
-
+ 
 function toggleFavourite(key) {
   if (favs[key]) delete favs[key]; else favs[key] = true;
   saveFavs();
   renderMenuCards();
   updateFavBtn();
 }
-
+ 
 // Choosing a track loads it. Single player then starts the race; multiplayer stays on the
 // menu so the host can start a room with it.
 function chooseTrack(entry) {
@@ -3041,55 +3079,61 @@ function chooseTrack(entry) {
     menuStatus(`Track selected: ${loops[idx].name}.`);
   }
 }
-
+ 
 // ============================================================================
 // MULTIPLAYER
 // Browsers connect directly (WebRTC) through PeerJS's public introduction service.
 // The host relays positions between players and runs the lobby: everyone joins, everyone
 // presses Ready, and the race starts once every player is ready.
 // ============================================================================
-
+ 
 const MP_PREFIX = 'road-racer-';      // room codes carry this prefix, so they do not clash with other apps
 const MP_SEND_MS = 100;               // positions are sent 10 times a second
 const MP_STALE_MS = 4000;             // players not heard from for this long are removed
 const PLAYER_COLOURS = [0x3fa9f5, 0xf5a623, 0x7ed321, 0xbd10e0, 0x50e3c2, 0xf8e71c];
-
+ 
 const MP = {
   peer: null,
   isHost: false,
   code: null,         // the room code, or null when not in a room
   conns: [],          // host: one per guest. guest: one, to the host
   players: {},        // latest position of every other player, by peer id
-  roster: {},         // host only: { peerId: { slot, ready } }
+  roster: {},         // host only: { peerId: { slot, ready } } for players who have joined
   lobby: null,        // the lobby as last reported by the host
   myReady: false,
+  joined: false,      // true once this player is in the lobby (not just previewing the room)
+  preview: null,      // guest only: the room details shown before joining
+  results: [],        // host only: finish times, fastest first
+  raceLaps: 3,        // laps for the next race in the room
 };
-
+ 
 function randomRoomCode() {
   const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';   // no look-alike characters (I, O, 0, 1)
   let code = '';
   for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
   return code;
 }
-
+ 
 function multiplayerAvailable() {
   if (typeof Peer !== 'undefined') return true;
   menuStatus('Multiplayer needs the network library, which did not load. Check your internet connection.');
   return false;
 }
-
+ 
 function myId() { return MP.peer ? MP.peer.id : null; }
 function inMultiplayerRoom() { return MP.code !== null; }
 function playerName(slot) { return slot === 0 ? 'Host' : `Player ${slot + 1}`; }
-
+ 
 // ---------- Rooms ----------
-
+ 
 function hostRoom() {
   if (!track) { menuStatus('Choose a track first.'); return; }
   if (!multiplayerAvailable()) return;
   leaveRoom(true);
   MP.isHost = true;
   MP.code = randomRoomCode();
+  MP.joined = true;
+  MP.raceLaps = +document.getElementById('hostLaps').value;
   MP.peer = new Peer(MP_PREFIX + MP.code);
   MP.peer.on('open', () => {
     MP.roster = { [MP.peer.id]: { slot: 0, ready: false } };
@@ -3099,7 +3143,7 @@ function hostRoom() {
   MP.peer.on('connection', conn => acceptGuest(conn));
   MP.peer.on('error', err => menuStatus(`Multiplayer error: ${err.type}`));
 }
-
+ 
 function joinRoom(code) {
   if (!multiplayerAvailable()) return;
   const clean = code.trim().toUpperCase();
@@ -3114,7 +3158,7 @@ function joinRoom(code) {
   });
   MP.peer.on('error', err => menuStatus(`Could not join room ${clean} (${err.type}). Check the code.`));
 }
-
+ 
 function leaveRoom(silent) {
   const wasInRoom = MP.code !== null;
   for (const conn of MP.conns) conn.close();
@@ -3127,29 +3171,27 @@ function leaveRoom(silent) {
   MP.roster = {};
   MP.lobby = null;
   MP.myReady = false;
+  MP.joined = false;
+  MP.preview = null;
+  MP.results = [];
   if (wasInRoom && !silent) menuStatus('You left the room.');
   renderLobby();
 }
-
-// The host accepts a new player: gives them the next grid slot and adds them to the lobby.
+ 
+// A player connects and is shown the room. They join the lobby only when they press Join.
 function acceptGuest(conn) {
-  const taken = Object.values(MP.roster).map(r => r.slot);
-  let slot = 1;
-  while (taken.includes(slot)) slot++;
-  conn.slot = slot;
-  MP.roster[conn.peer] = { slot, ready: false };
   attachConnection(conn);
 }
-
+ 
 function attachConnection(conn) {
   MP.conns.push(conn);
-  const onOpen = () => { if (MP.isHost) sendJoined(conn); };
+  const onOpen = () => { if (MP.isHost) sendRoomInfo(conn); };
   if (conn.open) onOpen(); else conn.on('open', onOpen);
   conn.on('data', message => handleMessage(message, conn));
   conn.on('close', () => onConnectionClosed(conn));
   conn.on('error', err => menuStatus(`Connection problem: ${err.type || err}`));
 }
-
+ 
 function onConnectionClosed(conn) {
   MP.conns = MP.conns.filter(c => c !== conn);
   delete MP.players[conn.peer];
@@ -3162,20 +3204,78 @@ function onConnectionClosed(conn) {
     leaveRoom(true);
   }
 }
-
+ 
 // ---------- Messages ----------
-
-function sendJoined(conn) {
-  conn.send({ type: 'joined', slot: conn.slot, record: track.record });
+ 
+function sendRoomInfo(conn) {
+  conn.send({ type: 'roomInfo', record: track.record, laps: MP.raceLaps, players: Object.keys(MP.roster).length });
+}
+ 
+// The host lets a player into the lobby once they have seen the room and pressed Join.
+function admitGuest(conn) {
+  if (MP.roster[conn.peer]) return;
+  const taken = Object.values(MP.roster).map(r => r.slot);
+  let slot = 1;
+  while (taken.includes(slot)) slot++;
+  conn.slot = slot;
+  MP.roster[conn.peer] = { slot, ready: false };
+  conn.send({ type: 'joined', slot, record: track.record, laps: MP.raceLaps });
   broadcastLobby();
 }
-
+ 
+// A guest sees the room before joining: its track, laps and players.
+function showRoomPreview(info) {
+  MP.preview = info;
+  const r = info.record;
+  const box = document.getElementById('previewInfo');
+  box.innerHTML = '';
+  const lines = [
+    `Room ${MP.code}`,
+    `Track: ${r.name || `Loop, score ${r.score.toFixed(1)}`}`,
+    `${r.length_km.toFixed(2)} km · ${info.laps} laps`,
+    `${info.players} player${info.players === 1 ? '' : 's'} in the room`,
+  ];
+  for (const text of lines) {
+    const p = document.createElement('p');
+    p.textContent = text;
+    box.appendChild(p);
+  }
+  drawMiniMap(document.getElementById('previewMap'), r.latlng);
+  renderLobby();
+}
+ 
+function confirmJoin() {
+  if (!MP.preview) return;
+  for (const c of MP.conns) if (c.open) c.send({ type: 'join' });
+  menuStatus('Joining the room…');
+}
+ 
+function cancelJoin() {
+  leaveRoom(true);
+}
+ 
 function handleMessage(message, conn) {
   switch (message.type) {
-    case 'joined':                       // guest: the host has accepted us and sent the track
+    case 'roomInfo':                     // guest: the room's details, before joining
+      if (!MP.isHost) showRoomPreview(message);
+      break;
+    case 'join':                         // host: a player wants to join the lobby
+      if (MP.isHost) admitGuest(conn);
+      break;
+    case 'joined':                       // guest: we are in the lobby, with our grid slot and the track
+      MP.joined = true;
+      MP.preview = null;
+      MP.raceLaps = message.laps ?? MP.raceLaps;
       gridSlot = message.slot;
       MP.myReady = false;
       setTrack(message.record);
+      menuStatus(`Joined room ${MP.code}. Press Ready when you are set.`);
+      break;
+    case 'finish':                       // host: a player has crossed the finish line
+      if (MP.isHost) addResult({ id: message.id, slot: message.slot, time: message.time });
+      break;
+    case 'results':                      // guest: the results so far
+      if (!MP.isHost) showResults(message.results, true);
       break;
     case 'track':                        // guest: the host chose a different track
       gridSlot = message.slot ?? gridSlot;
@@ -3184,6 +3284,7 @@ function handleMessage(message, conn) {
       break;
     case 'lobby':                        // guest: the lobby changed
       MP.lobby = message;
+      MP.raceLaps = message.laps ?? MP.raceLaps;
       break;
     case 'ready':                        // host: a guest pressed or released Ready
       if (MP.isHost && MP.roster[conn.peer]) {
@@ -3192,7 +3293,7 @@ function handleMessage(message, conn) {
       }
       break;
     case 'start':                        // guest: everyone is ready, the race begins
-      beginRaceForEveryone();
+      beginRaceForEveryone(message.laps);
       break;
     case 'state':                        // anyone: another player's position
       MP.players[message.id] = { ...message, seen: performance.now() };
@@ -3201,18 +3302,19 @@ function handleMessage(message, conn) {
   }
   renderLobby();
 }
-
+ 
 // ---------- Lobby and ready check ----------
-
+ 
 function lobbyState() {
   return {
     type: 'lobby',
+    laps: MP.raceLaps,
     players: Object.entries(MP.roster)
       .map(([id, r]) => ({ id, slot: r.slot, ready: r.ready }))
       .sort((a, b) => a.slot - b.slot),
   };
 }
-
+ 
 // The host tells everyone who is in the room and who is ready.
 function broadcastLobby() {
   if (!MP.isHost || !MP.peer) return;
@@ -3220,7 +3322,7 @@ function broadcastLobby() {
   for (const c of MP.conns) if (c.open) c.send(MP.lobby);
   renderLobby();
 }
-
+ 
 // The host sends a new track to everyone, and every player must press Ready again.
 function broadcastTrack() {
   for (const c of MP.conns) if (c.open) c.send({ type: 'track', record: track.record, slot: c.slot });
@@ -3228,60 +3330,133 @@ function broadcastTrack() {
   MP.myReady = false;
   broadcastLobby();
 }
-
+ 
 function toggleReady() {
   if (MP.code === null || !track || MP.isHost) return;   // the host starts the race instead
   MP.myReady = !MP.myReady;
   for (const c of MP.conns) if (c.open) c.send({ type: 'ready', ready: MP.myReady });
   renderLobby();
 }
-
+ 
 // The host can start once at least one other player has joined, and every one of them is ready.
 function canHostStart() {
   if (!MP.isHost || track === null) return false;
   const guests = Object.values(MP.roster).filter(r => r.slot !== 0);
   return guests.length >= 1 && guests.every(r => r.ready);
 }
-
-
+ 
+ 
 // The host starts the race for everyone, then resets the ready check for the next one.
 function hostStartRace() {
   if (!canHostStart()) return;
-  for (const c of MP.conns) if (c.open) c.send({ type: 'start' });
+  MP.results = [];
+  for (const c of MP.conns) if (c.open) c.send({ type: 'start', laps: MP.raceLaps });
   for (const id in MP.roster) MP.roster[id].ready = false;
   MP.myReady = false;
   broadcastLobby();
   beginRaceForEveryone();
 }
-
-function beginRaceForEveryone() {
+ 
+// ---------- Race length, finish and results ----------
+const SINGLE_LAPS = 3;   // a single-player race is this many laps
+ 
+function raceLaps() {
+  return MP.code === null ? SINGLE_LAPS : MP.raceLaps;
+}
+ 
+function formatTime(t) {
+  const minutes = Math.floor(t / 60);
+  const seconds = (t - minutes * 60).toFixed(2).padStart(5, '0');
+  return `${minutes}:${seconds}`;
+}
+ 
+// This player has finished. In a room the time goes to the host, who collects the results.
+function finishRace(time) {
+  raceFinished = true;
+  refreshPaused();
+  const result = { id: myId() || 'solo', slot: gridSlot, time };
+  if (MP.code === null) {
+    showResults([result], false);
+  } else if (MP.isHost) {
+    addResult(result);
+  } else {
+    for (const c of MP.conns) if (c.open) c.send({ type: 'finish', ...result });
+  }
+}
+ 
+// The host keeps the results, sorted by time, and sends them to everyone.
+function addResult(result) {
+  if (MP.results.some(r => r.id === result.id)) return;
+  MP.results.push(result);
+  MP.results.sort((a, b) => a.time - b.time);
+  for (const c of MP.conns) if (c.open) c.send({ type: 'results', results: MP.results });
+  showResults(MP.results, true);
+}
+ 
+function showResults(results, inRoom) {
+  const list = document.getElementById('resultsList');
+  list.innerHTML = '';
+  results.forEach((r, i) => {
+    const li = document.createElement('li');
+    const mine = r.id === 'solo' || r.id === myId();
+    li.textContent = `${mine ? 'You' : playerName(r.slot)}: ${formatTime(r.time)}`;
+    if (i === 0) li.classList.add('winner');
+    list.appendChild(li);
+  });
+  document.getElementById('resultsTitle').textContent = inRoom ? 'Race results' : 'Finished!';
+  document.getElementById('resultsAgain').hidden = inRoom;
+  document.getElementById('resultsBack').textContent = inRoom ? 'Back to lobby' : 'Back to menu';
+  document.getElementById('results').hidden = false;
+}
+ 
+function hideResults() {
+  document.getElementById('results').hidden = true;
+}
+ 
+function resultsAgain() {
+  hideResults();
+  startCountdown();
+}
+ 
+function backFromResults() {
+  hideResults();
+  openMenu();
+  setMenuTab(MP.code === null ? 'single' : 'multi');
+}
+ 
+function beginRaceForEveryone(laps) {
   if (!track) return;
+  if (laps) MP.raceLaps = laps;
   MP.myReady = false;
   closeMenu();
   startCountdown();
 }
-
+ 
 // ---------- Lobby display ----------
-
+ 
 function renderLobby() {
   const inRoom = MP.code !== null;
   document.getElementById('trackLine').textContent = track
     ? `Track: ${track.name}`
     : 'Track: none yet. Pick a card below.';
-  document.getElementById('lobby').hidden = !inRoom;
+  document.getElementById('lobby').hidden = !(inRoom && MP.joined);
+  document.getElementById('roomPreview').hidden = !(inRoom && !MP.joined && MP.preview);
+  const lapsPick = document.getElementById('hostLaps');
+  lapsPick.value = MP.raceLaps;
+  lapsPick.disabled = inRoom && !MP.isHost;
   document.getElementById('restart').hidden = inRoom;
   document.getElementById('mpHost').disabled = inRoom || !track;
   document.getElementById('mpCode').disabled = inRoom;
   document.getElementById('mpJoin').disabled = inRoom;
   document.getElementById('step1').classList.toggle('done', !!track);
   document.getElementById('step2').classList.toggle('done', inRoom);
-  if (!inRoom) return;
-
+  if (!inRoom || !MP.joined) return;
+ 
   const lobby = MP.lobby || { players: [] };
   const everyoneReady = lobby.players.length > 0 && lobby.players.every(p => p.ready);
   document.getElementById('step3').classList.toggle('done', everyoneReady);
   document.getElementById('lobbyCode').textContent = MP.code;
-
+ 
   const list = document.getElementById('lobbyPlayers');
   list.innerHTML = '';
   for (const p of lobby.players) {
@@ -3298,7 +3473,7 @@ function renderLobby() {
     li.append(dot, name, status);
     list.appendChild(li);
   }
-
+ 
   const readyButton = document.getElementById('mpReady');
   const startButton = document.getElementById('mpStartRace');
   readyButton.hidden = MP.isHost;
@@ -3307,7 +3482,7 @@ function renderLobby() {
   readyButton.textContent = MP.myReady ? 'Not ready' : "I'm ready";
   readyButton.classList.toggle('is-ready', MP.myReady);
   readyButton.disabled = !track;
-
+ 
   const others = lobby.players.length - 1;
   let waiting;
   if (MP.isHost) {
@@ -3322,9 +3497,9 @@ function renderLobby() {
   }
   document.getElementById('lobbyWaiting').textContent = waiting;
 }
-
+ 
 // ---------- Positions ----------
-
+ 
 // Send this player's car position to everyone in the room, 10 times a second.
 // Positions are sent in the lobby too, so players can see each other before the race.
 setInterval(() => {
@@ -3336,16 +3511,16 @@ setInterval(() => {
   };
   for (const conn of MP.conns) if (conn.open) conn.send(message);
 }, MP_SEND_MS);
-
+ 
 // Other players' cars, drawn in the 3D view and smoothed between updates.
 const remoteCars = {};
-
+ 
 function playerColour(id) {
   let hash = 0;
   for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
   return PLAYER_COLOURS[hash % PLAYER_COLOURS.length];
 }
-
+ 
 function updateRemoteCars() {
   if (!scene) return;
   const now = performance.now();
@@ -3378,21 +3553,21 @@ function updateRemoteCars() {
     }
   }
 }
-
+ 
 // ============================================================================
 // Race start: a traffic-light countdown, 3, 2, 1, GO
 // ============================================================================
-
+ 
 const COUNTDOWN_MS = 3000;          // the race starts when the countdown ends
 const GO_VISIBLE_MS = 800;          // how long the GO light stays up
 let countdownStart = null;          // when the countdown began, or null when it is not running
 let countdownTimer = null;
-
+ 
 // The game is paused while the menu is open or the countdown runs.
 function refreshPaused() {
-  paused = !menuEls.root.hidden || countdownStart !== null;
+  paused = !menuEls.root.hidden || countdownStart !== null || raceFinished;
 }
-
+ 
 function startCountdown() {
   if (!track) return;
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
@@ -3404,26 +3579,26 @@ function startCountdown() {
   document.getElementById('startLights').hidden = false;
   if (!countdownTimer) countdownTimer = setInterval(updateCountdown, 50);
 }
-
+ 
 // Lamps light up in order: red, then amber, then green. stage -1 means all off.
 function setLights(stage) {
   document.querySelectorAll('#startLights .lamp').forEach((lamp, i) => {
     lamp.classList.toggle('on', i <= stage);
   });
 }
-
+ 
 function updateCountdown() {
   if (countdownStart === null) return;
   const elapsed = performance.now() - countdownStart;
   const label = document.getElementById('startLabel');
-
+ 
   if (elapsed < COUNTDOWN_MS) {
     const stage = Math.floor(elapsed / 1000);     // 0, 1 or 2
     setLights(stage);
     label.textContent = ['3', '2', '1'][stage];
     return;
   }
-
+ 
   // GO: the race begins.
   countdownStart = null;
   refreshPaused();
@@ -3433,16 +3608,16 @@ function updateCountdown() {
     if (countdownStart === null) document.getElementById('startLights').hidden = true;
   }, GO_VISIBLE_MS);
 }
-
-
+ 
+ 
 // ============================================================================
 // Wiring
 // ============================================================================
-
+ 
 // ============================================================================
 // Garage: paint and tuning for the player's car
 // ============================================================================
-
+ 
 // Every car starts as the same basic car. Points are spent to upgrade it.
 const UPGRADE_BUDGET = 12;    // points to spend in total
 const MAX_LEVEL = 4;          // most points in any one stat
@@ -3457,11 +3632,11 @@ const UPGRADE_STATS = [
   { key: 'wheelbase', label: 'Short wheelbase', hint: 'Turns sharper, but is less stable at speed.' },
   { key: 'mass', label: 'Light weight', hint: 'Stronger acceleration and braking.' },
 ];
-
+ 
 // The fixed training track: an oval of two straights joined by two half-circles, about 1.5 km round.
 const TRAINING_KEY = 'training';
 let trainingRecordCache = null;
-
+ 
 function trainingRecord() {
   if (trainingRecordCache) return trainingRecordCache;
   const straight = 500, radius = 80, step = 5;
@@ -3497,17 +3672,17 @@ function trainingRecord() {
   };
   return trainingRecordCache;
 }
-
+ 
 // The training track as a list entry, shown first in the menu.
 function trainingEntry() {
   return { areaKey: TRAINING_KEY, area: { place: 'Training track' }, record: trainingRecord(), training: true };
 }
-
+ 
 // Points spent so far, across all stats.
 function pointsSpent() {
   return Object.values(garage.upgrades).reduce((sum, level) => sum + level, 0);
 }
-
+ 
 // Draws the point-buy list: each stat with its level, and +/- buttons.
 // Stat groups in the garage, shown as separate sections.
 const GARAGE_GROUPS = [
@@ -3515,13 +3690,13 @@ const GARAGE_GROUPS = [
   { title: 'Brakes and aero', keys: ['brakes', 'aero'] },
   { title: 'Handling', keys: ['steerLock', 'steerResponse', 'grip', 'wheelbase'] },
 ];
-
+ 
 // Short labels for the performance profile.
 const RADAR_LABELS = {
   engine: 'Engine', topSpeed: 'Top speed', mass: 'Weight', brakes: 'Brakes', aero: 'Aero',
   steerLock: 'Lock', steerResponse: 'Response', grip: 'Grip', wheelbase: 'Wheelbase',
 };
-
+ 
 // What one stat does, in plain numbers, at a given level.
 function statEffect(key, level) {
   const p = n => `${Math.round(n)}%`;
@@ -3538,15 +3713,15 @@ function statEffect(key, level) {
     default: return '';
   }
 }
-
+ 
 function renderUpgrades() {
   const box = document.getElementById('gTuning');
   const spent = pointsSpent();
   box.innerHTML = '';
-
+ 
   document.getElementById('gPoints').textContent = `${UPGRADE_BUDGET - spent} of ${UPGRADE_BUDGET} left`;
   document.getElementById('gBudgetFill').style.width = `${(spent / UPGRADE_BUDGET) * 100}%`;
-
+ 
   for (const group of GARAGE_GROUPS) {
     const section = document.createElement('section');
     section.className = 'stat-group';
@@ -3562,12 +3737,12 @@ function renderUpgrades() {
   updateGarageModel();
   drawRadar();
 }
-
+ 
 function buildStatCard(stat, spent) {
   const level = garage.upgrades[stat.key];
   const card = document.createElement('div');
   card.className = 'stat-card';
-
+ 
   const top = document.createElement('div');
   top.className = 'stat-top';
   const name = document.createElement('div');
@@ -3581,19 +3756,19 @@ function buildStatCard(stat, spent) {
     pips.appendChild(pip);
   }
   top.append(name, pips);
-
+ 
   const now = document.createElement('div');
   now.className = 'stat-now';
   now.textContent = level === 0 ? 'Basic: no change yet' : statEffect(stat.key, level);
-
+ 
   const next = document.createElement('div');
   next.className = 'stat-next';
   next.textContent = level < MAX_LEVEL ? `Next point: ${statEffect(stat.key, level + 1)}` : 'Fully upgraded';
-
+ 
   const hint = document.createElement('div');
   hint.className = 'hint';
   hint.textContent = stat.hint;
-
+ 
   const buttons = document.createElement('div');
   buttons.className = 'stat-buttons';
   const minus = document.createElement('button');
@@ -3607,11 +3782,11 @@ function buildStatCard(stat, spent) {
   plus.disabled = level >= MAX_LEVEL || spent >= UPGRADE_BUDGET;
   plus.onclick = () => changeUpgrade(stat.key, 1);
   buttons.append(minus, plus);
-
+ 
   card.append(top, now, next, hint, buttons);
   return card;
 }
-
+ 
 // Spider chart of all nine stats: the more of each stat, the further out the shape reaches.
 function drawRadar() {
   const canvas = document.getElementById('gRadar');
@@ -3625,7 +3800,7 @@ function drawRadar() {
     return [cx + Math.cos(a) * R * f, cy + Math.sin(a) * R * f];
   };
   c.clearRect(0, 0, W, H);
-
+ 
   c.strokeStyle = 'rgba(255,255,255,0.12)';
   c.lineWidth = 1;
   for (const f of [0.25, 0.5, 0.75, 1]) {
@@ -3641,7 +3816,7 @@ function drawRadar() {
     c.textAlign = x < cx - 6 ? 'right' : x > cx + 6 ? 'left' : 'center';
     c.fillText(RADAR_LABELS[k], x, y + 4);
   });
-
+ 
   c.beginPath();
   keys.forEach((k, i) => {
     const [x, y] = point(i, Math.max(0.04, garage.upgrades[k] / MAX_LEVEL));
@@ -3655,11 +3830,11 @@ function drawRadar() {
   c.stroke();
   c.textAlign = 'left';
 }
-
+ 
 // ---------- Garage: a 3D model of the player's car that can be turned by dragging ----------
 const garageView = { renderer: null, scene: null, camera: null, model: null, yaw: 0.6,
                      dragging: false, lastX: 0, lastIdle: 0, width: 0 };
-
+ 
 function initGarageView() {
   if (garageView.renderer || typeof THREE === 'undefined') return;
   const canvas = document.getElementById('gModel');
@@ -3676,7 +3851,7 @@ function initGarageView() {
   const floor = new THREE.Mesh(new THREE.CircleGeometry(4.5, 48), new THREE.MeshBasicMaterial({ color: 0x1a232d }));
   floor.rotation.x = -Math.PI / 2;
   garageView.scene.add(floor);
-
+ 
   canvas.addEventListener('pointerdown', e => {
     garageView.dragging = true;
     garageView.lastX = e.clientX;
@@ -3695,7 +3870,7 @@ function initGarageView() {
   canvas.addEventListener('pointercancel', release);
   updateGarageModel();
 }
-
+ 
 // Rebuilds the 3D car in the current paint and stripe.
 function updateGarageModel() {
   if (!garageView.scene) return;
@@ -3705,7 +3880,7 @@ function updateGarageModel() {
   garageView.model.position.y = 0.35;
   garageView.scene.add(garageView.model);
 }
-
+ 
 function renderGarageView() {
   if (!garageView.renderer) return;
   const canvas = garageView.renderer.domElement;
@@ -3721,7 +3896,7 @@ function renderGarageView() {
   if (garageView.model) garageView.model.rotation.y = garageView.yaw;
   garageView.renderer.render(garageView.scene, garageView.camera);
 }
-
+ 
 // Draws the garage only while it is open, to keep the rest of the game smooth.
 function garageLoop() {
   if (!document.getElementById('garage').hidden) {
@@ -3731,7 +3906,7 @@ function garageLoop() {
   requestAnimationFrame(garageLoop);
 }
 requestAnimationFrame(garageLoop);
-
+ 
 function changeUpgrade(key, delta) {
   const next = garage.upgrades[key] + delta;
   if (next < 0 || next > MAX_LEVEL) return;
@@ -3739,21 +3914,21 @@ function changeUpgrade(key, delta) {
   garage.upgrades[key] = next;
   saveGarage();
 }
-
+ 
 function syncGarageControls() {
   document.getElementById('gPaint').value = garage.paint;
   document.getElementById('gStripeOn').checked = !!garage.stripe;
   document.getElementById('gStripe').value = garage.stripeColour;
   renderUpgrades();
 }
-
+ 
 function saveGarage() {
   garage = withTuning(garage);
-  localStorage.setItem(GARAGE_KEY, JSON.stringify(garage));
+  localStorage.setItem(STORAGE.GARAGE, JSON.stringify(garage));
   syncGarageControls();
   applyGaragePaint();
 }
-
+ 
 // Rebuilds the player's car in the current paint.
 function applyGaragePaint() {
   if (!scene || !carMesh) return;
@@ -3762,18 +3937,18 @@ function applyGaragePaint() {
   carMesh = buildCar(paint.body, 1, paint.stripe);
   scene.add(carMesh);
 }
-
+ 
 function openGarage() {
   menuEls.root.hidden = true;
   document.getElementById('garage').hidden = false;
   syncGarageControls();
 }
-
+ 
 function closeGarage() {
   document.getElementById('garage').hidden = true;
   menuEls.root.hidden = false;
 }
-
+ 
 function wireGarage() {
   document.getElementById('tabGarage').onclick = openGarage;
   document.getElementById('garageBack').onclick = closeGarage;
@@ -3799,15 +3974,15 @@ function wireGarage() {
   syncGarageControls();
 }
 wireGarage();
-
+ 
 function hideTrackRow(id) {
   document.getElementById(id).closest('div').hidden = true;
 }
-
+ 
 // The menu replaces the old track dropdown and search rows in the in-game panel.
 ['place', 'area', 'track', 'favOnly'].forEach(hideTrackRow);
 document.getElementById('status').hidden = true;
-
+ 
 document.getElementById('menuSearch').onclick = async () => {
   document.getElementById('place').value = menuEls.place.value;
   await runSearch();
@@ -3821,37 +3996,46 @@ document.getElementById('menuClear').onclick = clearNonFavourites;
 document.getElementById('toTop').onclick = () => menuEls.root.scrollTo({ top: 0, behavior: 'smooth' });
 menuEls.favOnly.onchange = () => renderMenuCards();
 document.getElementById('menuSort').onchange = () => renderMenuCards();
-
+ 
 document.getElementById('tabSingle').onclick = () => setMenuTab('single');
 document.getElementById('tabMulti').onclick = () => setMenuTab('multi');
 document.getElementById('menuClose').onclick = closeMenu;
 document.getElementById('openMenu').onclick = openMenu;
-
+ 
 document.getElementById('mpHost').onclick = hostRoom;
 document.getElementById('mpJoin').onclick = () => joinRoom(document.getElementById('mpCode').value);
+document.getElementById('confirmJoin').onclick = confirmJoin;
+document.getElementById('cancelJoin').onclick = cancelJoin;
+document.getElementById('hostLaps').onchange = e => {
+  MP.raceLaps = +e.target.value;
+  if (MP.code && MP.isHost) broadcastLobby();
+};
+document.getElementById('resultsAgain').onclick = resultsAgain;
+document.getElementById('resultsBack').onclick = backFromResults;
 document.getElementById('mpLeave').onclick = () => leaveRoom();
 document.getElementById('mpReady').onclick = toggleReady;
 document.getElementById('mpStartRace').onclick = hostStartRace;
-
+ 
 // Removes everything the game has saved in this browser. Nothing is kept on any server.
 document.getElementById('clearData').onclick = () => {
   if (!confirm('Delete all saved searches, favourites, best times, ghosts and settings from this browser?')) return;
   const keys = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    if (key && key.startsWith('racer_')) keys.push(key);
+    if (key && key.startsWith(STORAGE.PREFIX)) keys.push(key);
   }
   keys.forEach(key => localStorage.removeItem(key));
   location.reload();
 };
-
+ 
 addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (menuEls.root.hidden) openMenu(); else closeMenu();
   }
 });
-
+ 
 setMenuTab('single');
 openMenu();
 </script>
 </body></html>
+ 
